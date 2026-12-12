@@ -6,8 +6,8 @@
       "episode_date": "2026-12-12",
       "title": "How Weaponized Politeness Controls Your Decisions",
       "topic_hash": "bb8a25b6f234e5be",
-      "status": "lipsync_completed",
-      "updated_at": "2026-12-12T16:28:47.738858+00:00",
+      "status": "thumbnail_generated",
+      "updated_at": "2026-12-12T16:41:20.830108+00:00",
       "created_at": "2026-12-12T15:48:48.144714+00:00",
       "youtube_title": "How Weaponized Politeness Controls You (And How to Set Boundaries Against Manipulation)",
       "word_count": 1407,
@@ -18,7 +18,10 @@
       "tts_backend": "edge-tts",
       "image_plates_count": 9,
       "clips_count": 39,
-      "lip_sync_mode": "passthrough_speaker_framed"
+      "lip_sync_mode": "passthrough_speaker_framed",
+      "rendered_duration_seconds": 508.792,
+      "rendered_size_mb": 48.59,
+      "thumbnail_file": "runs/ep-2026-12-12/output/thumbnail.jpg"
     }
   ],
   "uploadedVideoIds": [],

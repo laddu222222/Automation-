@@ -45,8 +45,8 @@ def check_architecture() -> dict[str, Any]:
     capabilities = inspect_environment_capabilities(config)
     stages = [stage.describe() for stage in build_stage_registry()]
     return {
-        "architecture_version": "0.7.0",
-        "milestone": "M07",
+        "architecture_version": "0.8.0",
+        "milestone": "M08",
         "repository": f"{config.repo_owner}/{config.repo_name}",
         "branch": config.repo_branch,
         "defaults": {
