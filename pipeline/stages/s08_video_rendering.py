@@ -63,8 +63,8 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Subtitle,DejaVu Sans,52,&H00FFFFFF,&H0000B8FF,&H00101014,&HB40F172A,-1,0,0,0,100,100,0,0,3,6,0,2,110,110,58,1
-Style: Callout,DejaVu Sans,34,&H0024BFFF,&H00FFFFFF,&H000F172A,&HC00F172A,-1,0,0,0,100,100,0,0,3,8,0,7,64,64,46,1
+Style: Subtitle,Montserrat ExtraBold,52,&H00FFFFFF,&H000B9EF5,&H000A0A0C,&HB40F172A,-1,0,0,0,100,100,0,0,1,4,2,2,110,110,90,1
+Style: Callout,Montserrat ExtraBold,36,&H000B9EF5,&H00FFFFFF,&H000F172A,&HC00F172A,-1,0,0,0,100,100,0,0,1,6,2,7,64,64,60,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -83,10 +83,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         callout = str(sb_scene.get("concept_callout", "")).strip()
         if callout:
             events.append(
-                f"Dialogue: 1,{_ass_time(start_s)},{_ass_time(end_s)},Callout,,0,0,0,,{_escape_ass(callout.upper())}"
+                f"Dialogue: 1,{_ass_time(start_s)},{_ass_time(end_s)},Callout,,0,0,0,,{{\\fscx102\\fscy102\\t(0,150,\\fscx100\\fscy100)}}{_escape_ass(callout.upper())}"
             )
 
-        chunks = _chunk_words(str(d_turn.get("text", "")), words_per_chunk=9)
+        chunks = _chunk_words(str(d_turn.get("text", "")), words_per_chunk=8)
         if chunks:
             slice_dur = dur / len(chunks)
             for idx, chunk in enumerate(chunks):
@@ -94,7 +94,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 c_end = end_s if idx == len(chunks) - 1 else start_s + (idx + 1) * slice_dur
                 prefix = f"{speaker_name}: " if idx == 0 else ""
                 events.append(
-                    f"Dialogue: 0,{_ass_time(c_start)},{_ass_time(c_end)},Subtitle,,0,0,0,,{_escape_ass(prefix + chunk)}"
+                    f"Dialogue: 0,{_ass_time(c_start)},{_ass_time(c_end)},Subtitle,,0,0,0,,{{\\fscx105\\fscy105\\t(0,120,\\fscx100\\fscy100)}}{_escape_ass(prefix + chunk)}"
                 )
 
     ass_path.parent.mkdir(parents=True, exist_ok=True)
@@ -120,8 +120,8 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: HookTop,DejaVu Sans,54,&H0024BFFF,&H00FFFFFF,&H000A0A0C,&HC80F172A,-1,0,0,0,100,100,0,0,3,10,0,8,70,70,130,1
-Style: ShortCap,DejaVu Sans,62,&H00FFFFFF,&H0024BFFF,&H00000000,&HB40A0A0C,-1,0,0,0,100,100,1,0,1,4,2,2,72,72,250,1
+Style: HookTop,Montserrat ExtraBold,56,&H000B9EF5,&H00FFFFFF,&H000A0A0C,&HC80F172A,-1,0,0,0,100,100,0,0,1,6,2,8,70,70,140,1
+Style: ShortCap,Montserrat ExtraBold,68,&H00FFFFFF,&H000B9EF5,&H00000000,&HB40A0A0C,-1,0,0,0,100,100,1,0,1,5,2,2,72,72,300,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -131,7 +131,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     short_banner = " ".join(hook_title.split()[:8]).upper()
     if short_banner:
         events.append(
-            f"Dialogue: 1,0:00:00.00,{_ass_time(total_end)},HookTop,,0,0,0,,{_escape_ass(short_banner)}"
+            f"Dialogue: 1,0:00:00.00,{_ass_time(total_end)},HookTop,,0,0,0,,{{\\fscx102\\fscy102\\t(0,200,\\fscx100\\fscy100)}}{_escape_ass(short_banner)}"
         )
 
     for vt in voice_turns:
@@ -142,7 +142,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         d_turn = dialogue_map.get(t_idx, {})
         sb_scene = sb_map.get(t_idx, {})
 
-        chunks = _chunk_words(str(d_turn.get("text", "")), words_per_chunk=5)
+        chunks = _chunk_words(str(d_turn.get("text", "")), words_per_chunk=4)
         if not chunks:
             fallback = str(sb_scene.get("caption_highlight", "")).strip()
             chunks = [fallback] if fallback else []
@@ -153,7 +153,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 c_start = start_s + idx * slice_dur
                 c_end = end_s if idx == len(chunks) - 1 else start_s + (idx + 1) * slice_dur
                 events.append(
-                    f"Dialogue: 0,{_ass_time(c_start)},{_ass_time(c_end)},ShortCap,,0,0,0,,{_escape_ass(chunk.upper())}"
+                    f"Dialogue: 0,{_ass_time(c_start)},{_ass_time(c_end)},ShortCap,,0,0,0,,{{\\fscx110\\fscy110\\t(0,100,\\fscx100\\fscy100)}}{_escape_ass(chunk.upper())}"
                 )
 
     ass_path.parent.mkdir(parents=True, exist_ok=True)

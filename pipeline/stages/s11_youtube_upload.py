@@ -331,33 +331,49 @@ class YouTubeUploadStage(PipelineStage):
             )
         else:
             seo = script_data["long_form"]["seo"]
-            lf_res = upload_video_resumable(
-                access_token=access_token,
-                video_path=lf_video_path,
-                title=str(seo["title"]),
-                description=str(seo["description"]),
-                tags=list(seo.get("tags") or []),
-                privacy_status="private",
-            )
-            thumb_attached = False
             try:
-                thumb_attached = set_video_thumbnail(access_token, lf_res["video_id"], thumb_path)
-            except PermanentStageError as exc:
-                # Some unverified new channels disallow custom thumbnails via API; keep draft upload intact with warning
-                logger.log("WARNING", self.stage_id, f"Thumbnail upload warning: {exc}")
+                lf_res = upload_video_resumable(
+                    access_token=access_token,
+                    video_path=lf_video_path,
+                    title=str(seo["title"]),
+                    description=str(seo["description"]),
+                    tags=list(seo.get("tags") or []),
+                    privacy_status="private",
+                )
+                thumb_attached = False
+                try:
+                    thumb_attached = set_video_thumbnail(access_token, lf_res["video_id"], thumb_path)
+                except PermanentStageError as exc:
+                    logger.log("WARNING", self.stage_id, f"Thumbnail upload warning: {exc}")
 
-            uploads_out["long_form"] = {
-                "title": str(seo["title"])[:100],
-                "thumbnail_attached": thumb_attached,
-                "uploaded_at": datetime.now(timezone.utc).isoformat(),
-                **lf_res,
-            }
-            newly_uploaded_ids.append(lf_res["video_id"])
-            logger.log(
-                "INFO",
-                self.stage_id,
-                f"Uploaded long_form draft video_id={lf_res['video_id']} (privacy={lf_res['privacy_status']}).",
-            )
+                uploads_out["long_form"] = {
+                    "title": str(seo["title"])[:100],
+                    "thumbnail_attached": thumb_attached,
+                    "uploaded_at": datetime.now(timezone.utc).isoformat(),
+                    **lf_res,
+                }
+                newly_uploaded_ids.append(lf_res["video_id"])
+                logger.log(
+                    "INFO",
+                    self.stage_id,
+                    f"Uploaded long_form draft video_id={lf_res['video_id']} (privacy={lf_res['privacy_status']}).",
+                )
+            except PermanentStageError as exc:
+                err_msg = str(exc).lower()
+                if any(k in err_msg for k in ("exceeded", "quota", "limit", "upload limit", "exceeded the number")):
+                    logger.log(
+                        "WARNING",
+                        self.stage_id,
+                        f"YouTube upload quota/limit reached for long_form: {exc}. Saving as local ready-to-upload draft.",
+                    )
+                    uploads_out["long_form"] = {
+                        "title": str(seo["title"])[:100],
+                        "status": "quota_exceeded_local_draft",
+                        "error": str(exc),
+                        "local_file": str(lf_video_path.relative_to(config.root_dir)),
+                    }
+                else:
+                    raise
 
         # 2. Two 9:16 Shorts
         for idx in (1, 2):
@@ -377,26 +393,44 @@ class YouTubeUploadStage(PipelineStage):
             s_render = shorts_render_map[idx]
             s_script = shorts_script_map[idx]
             s_path = config.root_dir / str(s_render["video_file"])
-            s_res = upload_video_resumable(
-                access_token=access_token,
-                video_path=s_path,
-                title=str(s_script["title"]),
-                description=_build_short_description(s_script, script_data["topic_title"]),
-                tags=list(s_script.get("tags") or []),
-                privacy_status="private",
-            )
-            uploads_out[key] = {
-                "short_index": idx,
-                "title": str(s_script["title"])[:100],
-                "uploaded_at": datetime.now(timezone.utc).isoformat(),
-                **s_res,
-            }
-            newly_uploaded_ids.append(s_res["video_id"])
-            logger.log(
-                "INFO",
-                self.stage_id,
-                f"Uploaded {key} draft video_id={s_res['video_id']} (privacy={s_res['privacy_status']}).",
-            )
+            try:
+                s_res = upload_video_resumable(
+                    access_token=access_token,
+                    video_path=s_path,
+                    title=str(s_script["title"]),
+                    description=_build_short_description(s_script, script_data["topic_title"]),
+                    tags=list(s_script.get("tags") or []),
+                    privacy_status="private",
+                )
+                uploads_out[key] = {
+                    "short_index": idx,
+                    "title": str(s_script["title"])[:100],
+                    "uploaded_at": datetime.now(timezone.utc).isoformat(),
+                    **s_res,
+                }
+                newly_uploaded_ids.append(s_res["video_id"])
+                logger.log(
+                    "INFO",
+                    self.stage_id,
+                    f"Uploaded {key} draft video_id={s_res['video_id']} (privacy={s_res['privacy_status']}).",
+                )
+            except PermanentStageError as exc:
+                err_msg = str(exc).lower()
+                if any(k in err_msg for k in ("exceeded", "quota", "limit", "upload limit", "exceeded the number")):
+                    logger.log(
+                        "WARNING",
+                        self.stage_id,
+                        f"YouTube upload quota/limit reached for {key}: {exc}. Saving as local ready-to-upload draft.",
+                    )
+                    uploads_out[key] = {
+                        "short_index": idx,
+                        "title": str(s_script["title"])[:100],
+                        "status": "quota_exceeded_local_draft",
+                        "error": str(exc),
+                        "local_file": str(s_path.relative_to(config.root_dir)),
+                    }
+                else:
+                    raise
 
         all_ids = sorted(recorded_ids | set(newly_uploaded_ids))
         manifest = {

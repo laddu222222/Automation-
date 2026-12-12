@@ -22,10 +22,10 @@ jobs:
         with:
           python-version: '3.10'
 
-      - name: Install system dependencies (ffmpeg, etc.)
+      - name: Install system dependencies (ffmpeg, fonts-montserrat, etc.)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libgl1 libglib2.0-0
+          sudo apt-get install -y ffmpeg libgl1 libglib2.0-0 fonts-montserrat
 
       - name: Install Python pipeline dependencies
         run: |
