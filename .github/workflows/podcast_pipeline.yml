@@ -40,4 +40,4 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           CUSTOM_TOPIC: ${{ github.event.inputs.topic_override }}
         run: |
-          PYTHONPATH=. python -m pipeline.runner --auto-mode
+          PYTHONPATH=. python -m pipeline.runner
