@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from pipeline.core.config import inspect_environment_capabilities, load_config
@@ -46,8 +45,8 @@ def check_architecture() -> dict[str, Any]:
     capabilities = inspect_environment_capabilities(config)
     stages = [stage.describe() for stage in build_stage_registry()]
     return {
-        "architecture_version": "0.3.0",
-        "milestone": "M03",
+        "architecture_version": "0.4.0",
+        "milestone": "M04",
         "repository": f"{config.repo_owner}/{config.repo_name}",
         "branch": config.repo_branch,
         "defaults": {
@@ -65,6 +64,7 @@ def check_architecture() -> dict[str, Any]:
 def run_pipeline(
     episode_date: str,
     from_stage: str | None = None,
+    stop_after: str | None = None,
     resume: bool = True,
     dry_run: bool = False,
 ) -> int:
@@ -93,28 +93,31 @@ def run_pipeline(
 
         if resume and state.is_stage_completed(stage.stage_id):
             logger.log("INFO", stage.stage_id, "Skipping already completed stage from checkpoint.")
-            continue
+        else:
+            logger.log("INFO", stage.stage_id, f"Starting stage: {stage.name}")
+            try:
+                result, _attempts = run_with_retry(
+                    lambda s=stage: s.execute(ctx, config, state, logger),
+                    max_attempts=3,
+                    base_delay_seconds=2.0,
+                    on_retry=lambda attempt, exc, delay, s=stage: logger.log(
+                        "WARNING",
+                        s.stage_id,
+                        f"Transient error on attempt {attempt}; retrying in {delay:.1f}s: {exc}",
+                    ),
+                )
+                state.record_stage_result(result)
+                logger.log("INFO", stage.stage_id, f"Completed stage with status={result.status}")
+            except PermanentStageError as exc:
+                logger.log("ERROR", stage.stage_id, str(exc))
+                return 2
+            except Exception as exc:  # noqa: BLE001
+                logger.log("ERROR", stage.stage_id, f"Failed after retries: {exc}")
+                return 1
 
-        logger.log("INFO", stage.stage_id, f"Starting stage: {stage.name}")
-        try:
-            result, _attempts = run_with_retry(
-                lambda s=stage: s.execute(ctx, config, state, logger),
-                max_attempts=3,
-                base_delay_seconds=2.0,
-                on_retry=lambda attempt, exc, delay, s=stage: logger.log(
-                    "WARNING",
-                    s.stage_id,
-                    f"Transient error on attempt {attempt}; retrying in {delay:.1f}s: {exc}",
-                ),
-            )
-            state.record_stage_result(result)
-            logger.log("INFO", stage.stage_id, f"Completed stage with status={result.status}")
-        except PermanentStageError as exc:
-            logger.log("ERROR", stage.stage_id, str(exc))
-            return 2
-        except Exception as exc:  # noqa: BLE001
-            logger.log("ERROR", stage.stage_id, f"Failed after retries: {exc}")
-            return 1
+        if stop_after and stage.stage_id == stop_after:
+            logger.log("INFO", stage.stage_id, f"Stopping cleanly at requested stop_after={stop_after}.")
+            break
 
     return 0
 
@@ -132,6 +135,7 @@ def main() -> int:
         help="Target episode date (YYYY-MM-DD).",
     )
     parser.add_argument("--from-stage", default=None, help="Resume starting from a specific stage_id.")
+    parser.add_argument("--stop-after", default=None, help="Stop cleanly after completing a specific stage_id.")
     parser.add_argument("--no-resume", action="store_true", help="Ignore prior checkpoints.")
     parser.add_argument("--dry-run", action="store_true", help="Run without external publishing.")
     args = parser.parse_args()
@@ -144,6 +148,7 @@ def main() -> int:
     return run_pipeline(
         episode_date=args.episode_date,
         from_stage=args.from_stage,
+        stop_after=args.stop_after,
         resume=not args.no_resume,
         dry_run=args.dry_run,
     )

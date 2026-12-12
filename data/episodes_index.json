@@ -1,6 +1,22 @@
 {
   "schemaVersion": 1,
-  "episodes": [],
+  "episodes": [
+    {
+      "episode_id": "ep-2026-12-12",
+      "episode_date": "2026-12-12",
+      "title": "How Weaponized Politeness Controls Your Decisions",
+      "topic_hash": "bb8a25b6f234e5be",
+      "status": "script_generated",
+      "updated_at": "2026-12-12T15:49:35.142202+00:00",
+      "created_at": "2026-12-12T15:48:48.144714+00:00",
+      "youtube_title": "How Weaponized Politeness Controls You (And How to Set Boundaries Against Manipulation)",
+      "word_count": 1407,
+      "estimated_duration_seconds": 563,
+      "shorts_count": 2
+    }
+  ],
   "uploadedVideoIds": [],
-  "usedTopicHashes": []
+  "usedTopicHashes": [
+    "bb8a25b6f234e5be"
+  ]
 }
