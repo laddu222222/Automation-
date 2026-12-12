@@ -45,8 +45,8 @@ def check_architecture() -> dict[str, Any]:
     capabilities = inspect_environment_capabilities(config)
     stages = [stage.describe() for stage in build_stage_registry()]
     return {
-        "architecture_version": "0.8.0",
-        "milestone": "M08",
+        "architecture_version": "0.9.0",
+        "milestone": "M09",
         "repository": f"{config.repo_owner}/{config.repo_name}",
         "branch": config.repo_branch,
         "defaults": {
@@ -138,11 +138,31 @@ def main() -> int:
     parser.add_argument("--stop-after", default=None, help="Stop cleanly after completing a specific stage_id.")
     parser.add_argument("--no-resume", action="store_true", help="Ignore prior checkpoints.")
     parser.add_argument("--dry-run", action="store_true", help="Run without external publishing.")
+    parser.add_argument(
+        "--approve-public",
+        action="store_true",
+        help="Explicitly publish already-uploaded private draft videos for --episode-date to public.",
+    )
+    parser.add_argument(
+        "--targets",
+        default="",
+        help="Optional comma-separated targets for --approve-public (long_form,short_1,short_2).",
+    )
     args = parser.parse_args()
 
     if args.check_architecture:
         report = check_architecture()
         print(json.dumps(report, indent=2))
+        return 0
+
+    if args.approve_public:
+        from pipeline.stages.s11_youtube_upload import approve_and_publish_episode
+
+        config = load_config()
+        episode_id = f"ep-{args.episode_date}"
+        target_list = [t.strip() for t in args.targets.split(",") if t.strip()] or None
+        result = approve_and_publish_episode(config, episode_id, target_list)
+        print(json.dumps(result, indent=2))
         return 0
 
     return run_pipeline(
