@@ -21,25 +21,25 @@ EDGE_VOICES: dict[str, dict[str, str]] = {
         "voice": "en-US-AndrewMultilingualNeural",
         "rate": "+0%",
         "pitch": "-2Hz",
-        "persona": "Male Host (Liam)",
+        "persona": "Male Host (Liam) - warm, naturally deep-medium baritone with subtle huskiness, mature confidence, and spontaneous podcast rhythm.",
     },
     "female_guest": {
         "voice": "en-US-EmmaMultilingualNeural",
         "rate": "+0%",
         "pitch": "+0Hz",
-        "persona": "Female Guest (Elena)",
+        "persona": "Female Guest (Elena) - calm, sweet, warm, soft, smooth voice with natural breathy feminine texture and engaging behavioral insight.",
     },
 }
 
 GEMINI_VOICES: dict[str, dict[str, str]] = {
     "male_host": {
         "voice": "Charon",
-        "style": "Composed, resonant male podcast host speaking with grounded curiosity and crisp pacing",
+        "style": "Warm, naturally deep baritone podcast host speaking with calm, mature confidence, subtle huskiness, and authentic conversational timing",
         "persona": "Male Host (Liam)",
     },
     "female_guest": {
         "voice": "Kore",
-        "style": "Warm, articulate female behavioral psychologist explaining insights clearly and thoughtfully",
+        "style": "Calm, sweet, warm, soft, smooth female behavioral psychologist with natural breathy feminine tone and empathetic emotional expression",
         "persona": "Female Guest (Elena)",
     },
 }
