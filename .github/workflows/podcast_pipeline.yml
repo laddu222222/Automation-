@@ -12,7 +12,7 @@ on:
 
 jobs:
   run-pipeline:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,7 +25,7 @@ jobs:
       - name: Install system dependencies (ffmpeg, etc.)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libgl1-mesa-glx
+          sudo apt-get install -y ffmpeg libgl1 libglib2.0-0
 
       - name: Install Python pipeline dependencies
         run: |
