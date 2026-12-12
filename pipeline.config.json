@@ -1,0 +1,29 @@
+{
+  "repository": {
+    "owner": "laddu222222",
+    "name": "Automation-",
+    "branch": "main",
+    "preserveFiles": ["README.md", "privacy.html"]
+  },
+  "defaults": {
+    "ttsProvider": "edge-tts",
+    "videoRenderer": "ffmpeg",
+    "lipSyncProvider": "none",
+    "youtubeDefaultPrivacy": "private",
+    "requireManualApprovalBeforePublic": true
+  },
+  "characters": {
+    "maleHost": {
+      "slot": "male_host",
+      "description": "Curly dark hair, amber glasses, navy blazer, orange headphones"
+    },
+    "femaleGuest": {
+      "slot": "female_guest",
+      "description": "Curly blonde hair, black glasses, white blouse, black headphones"
+    },
+    "studio": {
+      "slot": "studio",
+      "description": "Consistent podcast studio environment"
+    }
+  }
+}
