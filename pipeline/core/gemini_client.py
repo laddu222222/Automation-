@@ -12,9 +12,20 @@ from pipeline.core.retry import PermanentStageError, TransientStageError
 
 logger = logging.getLogger("gemini_client")
 
-DEFAULT_TEXT_MODEL = "gemini-2.5-flash"
-FALLBACK_TEXT_MODELS = ["gemini-2.5-flash-lite", "gemini-2.0-flash"]
+# Active modern Gemini models starting with gemini-3.0-flash
+DEFAULT_TEXT_MODEL = "gemini-3.0-flash"
+FALLBACK_TEXT_MODELS = [
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-2.5-pro",
+    "gemini-flash-latest",
+]
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+
+_cached_dynamic_models: list[str] | None = None
 
 
 def get_configured_gemini_keys() -> list[str]:
@@ -25,6 +36,51 @@ def get_configured_gemini_keys() -> list[str]:
         if val and val not in keys:
             keys.append(val)
     return keys
+
+
+def fetch_available_gemini_models(api_key: str) -> list[str]:
+    """Dynamically query available generateContent models via Gemini Models API."""
+    global _cached_dynamic_models
+    if _cached_dynamic_models is not None:
+        return _cached_dynamic_models
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "aistudio-build",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        discovered: list[str] = []
+        for item in data.get("models", []):
+            name = str(item.get("name", "")).replace("models/", "").strip()
+            methods = item.get("supportedGenerationMethods", [])
+            # Only consider text/structured generation models (skip tts, vision-only, robotics)
+            if (
+                name
+                and "generateContent" in methods
+                and not name.endswith("-tts")
+                and "robotics" not in name
+                and "computer-use" not in name
+            ):
+                discovered.append(name)
+
+        # Prioritize 3.x, flash, and latest models
+        def _sort_key(m: str) -> tuple[int, int, str]:
+            p0 = 0 if "3." in m or "3-" in m else 1
+            p1 = 0 if "flash" in m else 1
+            return (p0, p1, m)
+
+        ordered = sorted(discovered, key=_sort_key)
+        _cached_dynamic_models = ordered
+        return ordered
+    except Exception as exc:
+        print(f"[GeminiClient] Notice: Could not list dynamic models ({exc}).")
+        return []
 
 
 def generate_structured_json(
@@ -41,11 +97,13 @@ def generate_structured_json(
             "No Gemini API key configured in environment secrets (checked GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3)."
         )
 
-    # Build ordered model candidates list without duplicates
-    models_to_try: list[str] = [model]
+    # Normalize model name
+    clean_requested = model.replace("models/", "").strip()
+    models_to_try: list[str] = [clean_requested]
     for m in FALLBACK_TEXT_MODELS:
-        if m not in models_to_try:
-            models_to_try.append(m)
+        clean_m = m.replace("models/", "").strip()
+        if clean_m not in models_to_try:
+            models_to_try.append(clean_m)
 
     payload = {
         "systemInstruction": {
@@ -66,13 +124,14 @@ def generate_structured_json(
 
     last_error: Exception | None = None
     attempt = 0
-    max_total_attempts = max(6, len(models_to_try) * len(keys) * 2)
+    max_total_attempts = max(8, len(models_to_try) * len(keys) * 2)
 
     model_idx = 0
     key_idx = 0
+    dynamic_lookup_done = False
 
     while attempt < max_total_attempts:
-        current_model = models_to_try[model_idx]
+        current_model = models_to_try[model_idx].replace("models/", "")
         current_key = keys[key_idx]
         key_label = f"key_{key_idx + 1}/{len(keys)}"
         url = f"{GEMINI_API_BASE}/{current_model}:generateContent"
@@ -129,14 +188,36 @@ def generate_structured_json(
             is_auth_error = exc.code in (401, 403) and (
                 "key" in err_body.lower() or "permission" in err_body.lower() or "credential" in err_body.lower()
             )
-            is_model_error = exc.code == 404 or (
-                exc.code == 400 and ("model" in err_body.lower() or "not found" in err_body.lower())
+            is_not_found_or_retired = (
+                exc.code == 404
+                or "no longer available" in err_body.lower()
+                or "not found" in err_body.lower()
+                or "update your code" in err_body.lower()
             )
 
             attempt += 1
             last_error = exc
-            delay = min(30.0, 4.0 * (1.6 ** min(attempt, 6)))
+            delay = min(30.0, 4.0 * (1.5 ** min(attempt, 6)))
 
+            # 1. HTTP 404 / Model Retired -> Dynamically discover active models and fall back immediately
+            if is_not_found_or_retired:
+                if not dynamic_lookup_done:
+                    dynamic_lookup_done = True
+                    discovered = fetch_available_gemini_models(current_key)
+                    for d_model in discovered:
+                        if d_model not in models_to_try:
+                            models_to_try.append(d_model)
+
+                if (model_idx + 1) < len(models_to_try):
+                    next_model = models_to_try[model_idx + 1]
+                    print(
+                        f"[GeminiClient] Model '{current_model}' unavailable (HTTP {exc.code} / retired). "
+                        f"Falling back immediately to '{next_model}'..."
+                    )
+                    model_idx += 1
+                    continue
+
+            # 2. HTTP 429 & HTTP 503 -> Rotate keys, then fall back to secondary models with delay up to 30s
             if is_rate_limit or is_high_demand:
                 status_desc = "HTTP 429 (Rate Limit)" if is_rate_limit else f"HTTP {exc.code} (High Demand)"
                 if len(keys) > 1 and (key_idx + 1) < len(keys):
@@ -176,17 +257,10 @@ def generate_structured_json(
                 time.sleep(2.0)
                 continue
 
-            elif is_model_error and (model_idx + 1) < len(models_to_try):
-                next_model = models_to_try[model_idx + 1]
-                model_idx += 1
-                print(
-                    f"[GeminiClient] Model '{current_model}' unavailable (HTTP {exc.code}). "
-                    f"Switching to '{next_model}'..."
-                )
-                time.sleep(2.0)
-                continue
-
             elif exc.code in (400, 401, 403, 404):
+                if (model_idx + 1) < len(models_to_try):
+                    model_idx += 1
+                    continue
                 raise PermanentStageError(
                     f"Gemini API rejected request (HTTP {exc.code}) on model '{current_model}': {err_body}"
                 ) from exc
