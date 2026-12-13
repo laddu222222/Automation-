@@ -12,10 +12,10 @@ from pipeline.core.retry import PermanentStageError, TransientStageError
 
 logger = logging.getLogger("gemini_client")
 
-# Active modern Gemini models starting with gemini-3.0-flash
-DEFAULT_TEXT_MODEL = "gemini-3.0-flash"
+# Active modern Gemini models starting with gemini-3-flash-preview
+DEFAULT_TEXT_MODEL = "gemini-3-flash-preview"
 FALLBACK_TEXT_MODELS = [
-    "gemini-3-flash-preview",
+    "gemini-3.0-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
     "gemini-3.1-flash-lite",

@@ -36,7 +36,7 @@ def _escape_ass(text: str) -> str:
     )
 
 
-def _chunk_words(text: str, words_per_chunk: int) -> list[str]:
+def _chunk_words(text: str, words_per_chunk: int = 4) -> list[str]:
     words = text.split()
     if not words:
         return []
@@ -59,22 +59,23 @@ def _write_long_form_ass(
 ScriptType: v4.00+
 PlayResX: 1920
 PlayResY: 1080
-WrapStyle: 0
+WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Subtitle,Montserrat ExtraBold,52,&H00FFFFFF,&H000B9EF5,&H000A0A0C,&HB40F172A,-1,0,0,0,100,100,0,0,1,4,2,2,110,110,90,1
+Style: Subtitle,Montserrat ExtraBold,52,&H00FFFFFF,&H000B9EF5,&H000A0A0C,&HB40F172A,-1,0,0,0,100,100,0,0,1,4,2,2,110,110,95,1
 Style: Callout,Montserrat ExtraBold,36,&H000B9EF5,&H00FFFFFF,&H000F172A,&HC00F172A,-1,0,0,0,100,100,0,0,1,6,2,7,64,64,60,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     events: list[str] = []
+    prev_end_time = 0.0
 
     for vt in voice_turns:
         t_idx = int(vt["turn_index"])
-        start_s = float(vt["start_sec"])
-        end_s = float(vt["end_sec"])
+        start_s = max(prev_end_time, float(vt["start_sec"]))
+        end_s = max(start_s + 0.2, float(vt["end_sec"]))
         dur = max(0.2, end_s - start_s)
         d_turn = dialogue_map.get(t_idx, {})
         sb_scene = sb_map.get(t_idx, {})
@@ -86,12 +87,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 f"Dialogue: 1,{_ass_time(start_s)},{_ass_time(end_s)},Callout,,0,0,0,,{{\\fscx102\\fscy102\\t(0,150,\\fscx100\\fscy100)}}{_escape_ass(callout.upper())}"
             )
 
-        chunks = _chunk_words(str(d_turn.get("text", "")), words_per_chunk=8)
+        chunks = _chunk_words(str(d_turn.get("text", "")), words_per_chunk=4)
         if chunks:
             slice_dur = dur / len(chunks)
             for idx, chunk in enumerate(chunks):
-                c_start = start_s + idx * slice_dur
-                c_end = end_s if idx == len(chunks) - 1 else start_s + (idx + 1) * slice_dur
+                c_start = max(prev_end_time, start_s + idx * slice_dur)
+                c_end = end_s if idx == len(chunks) - 1 else max(c_start + 0.05, start_s + (idx + 1) * slice_dur)
+                prev_end_time = c_end
                 prefix = f"{speaker_name}: " if idx == 0 else ""
                 events.append(
                     f"Dialogue: 0,{_ass_time(c_start)},{_ass_time(c_end)},Subtitle,,0,0,0,,{{\\fscx105\\fscy105\\t(0,120,\\fscx100\\fscy100)}}{_escape_ass(prefix + chunk)}"
@@ -116,19 +118,20 @@ def _write_short_ass(
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
-WrapStyle: 0
+WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: HookTop,Montserrat ExtraBold,56,&H000B9EF5,&H00FFFFFF,&H000A0A0C,&HC80F172A,-1,0,0,0,100,100,0,0,1,6,2,8,70,70,140,1
-Style: ShortCap,Montserrat ExtraBold,68,&H00FFFFFF,&H000B9EF5,&H00000000,&HB40A0A0C,-1,0,0,0,100,100,1,0,1,5,2,2,72,72,300,1
+Style: ShortCap,Montserrat ExtraBold,68,&H00FFFFFF,&H000B9EF5,&H00000000,&HB40A0A0C,-1,0,0,0,100,100,1,0,1,5,2,2,72,72,260,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     events: list[str] = []
+    prev_end_time = 0.0
 
-    short_banner = " ".join(hook_title.split()[:8]).upper()
+    short_banner = " ".join(hook_title.split()[:4]).upper()
     if short_banner:
         events.append(
             f"Dialogue: 1,0:00:00.00,{_ass_time(total_end)},HookTop,,0,0,0,,{{\\fscx102\\fscy102\\t(0,200,\\fscx100\\fscy100)}}{_escape_ass(short_banner)}"
@@ -136,13 +139,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     for vt in voice_turns:
         t_idx = int(vt["turn_index"])
-        start_s = float(vt["start_sec"])
-        end_s = float(vt["end_sec"])
+        start_s = max(prev_end_time, float(vt["start_sec"]))
+        end_s = max(start_s + 0.2, float(vt["end_sec"]))
         dur = max(0.2, end_s - start_s)
         d_turn = dialogue_map.get(t_idx, {})
         sb_scene = sb_map.get(t_idx, {})
 
-        chunks = _chunk_words(str(d_turn.get("text", "")), words_per_chunk=4)
+        chunks = _chunk_words(str(d_turn.get("text", "")), words_per_chunk=3)
         if not chunks:
             fallback = str(sb_scene.get("caption_highlight", "")).strip()
             chunks = [fallback] if fallback else []
@@ -150,8 +153,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if chunks:
             slice_dur = dur / len(chunks)
             for idx, chunk in enumerate(chunks):
-                c_start = start_s + idx * slice_dur
-                c_end = end_s if idx == len(chunks) - 1 else start_s + (idx + 1) * slice_dur
+                c_start = max(prev_end_time, start_s + idx * slice_dur)
+                c_end = end_s if idx == len(chunks) - 1 else max(c_start + 0.05, start_s + (idx + 1) * slice_dur)
+                prev_end_time = c_end
                 events.append(
                     f"Dialogue: 0,{_ass_time(c_start)},{_ass_time(c_end)},ShortCap,,0,0,0,,{{\\fscx110\\fscy110\\t(0,100,\\fscx100\\fscy100)}}{_escape_ass(chunk.upper())}"
                 )
@@ -223,7 +227,6 @@ def _stitch_and_render(
         lines.append(f"file '{escaped}'")
     concat_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    # 1. Fast stream-copy concatenation of uniform H.264 clips
     p1 = subprocess.run(
         [
             "ffmpeg",
@@ -245,7 +248,6 @@ def _stitch_and_render(
     if p1.returncode != 0:
         raise PermanentStageError(f"ffmpeg concat failed for {tag}: {p1.stderr[-300:]}")
 
-    # 2. Burn ASS subtitles and mux -16 LUFS audio with +faststart
     ass_escaped = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:")
     p2 = subprocess.run(
         [
@@ -297,8 +299,8 @@ class VideoRenderingStage(PipelineStage):
     name = "Video Editing & Rendering"
     milestone = "M08"
     description = (
-        "Renders the final 16:9 1080p podcast video (8–10 min) and two 9:16 1080x1920 "
-        "Shorts with burned-in captions, concept callouts, and -16 LUFS mastered audio."
+        "Renders the final 16:9 1080p podcast video and two 9:16 Shorts with non-overlapping 3-4 word "
+        "subtitles, WrapStyle=2, and MarginV=260 bottom safe-zone."
     )
     implemented = True
     credential_requirements = ()
@@ -340,9 +342,8 @@ class VideoRenderingStage(PipelineStage):
         tmp_dir = out_dir / "tmp"
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        logger.log("INFO", self.stage_id, "Generating ASS subtitle tracks and rendering final MP4s.")
+        logger.log("INFO", self.stage_id, "Generating non-overlapping ASS subtitles (WrapStyle=2, MarginV=260) and rendering MP4s.")
 
-        # 1. Long-form 16:9 1080p podcast video
         lf_ass = subs_dir / "long_form.ass"
         _write_long_form_ass(
             ass_path=lf_ass,
@@ -365,7 +366,6 @@ class VideoRenderingStage(PipelineStage):
             tag="long_form",
         )
 
-        # 2. Two 9:16 1080x1920 Shorts
         shorts_rendered: list[dict[str, Any]] = []
         shorts_voice_map = {int(s["short_index"]): s for s in voice_manifest["shorts"]}
         shorts_script_map = {int(s["short_index"]): s for s in script_data["shorts"]}
@@ -410,7 +410,7 @@ class VideoRenderingStage(PipelineStage):
             "episode_id": ctx.episode_id,
             "episode_date": ctx.episode_date,
             "topic_title": script_data["topic_title"],
-            "renderer": "ffmpeg_libx264_libass",
+            "renderer": "ffmpeg_libx264_libass_non_overlapping_subs",
             "long_form": {
                 "title": script_data["long_form"]["seo"]["title"],
                 "video_file": str(lf_mp4.relative_to(config.root_dir)),
@@ -431,14 +431,14 @@ class VideoRenderingStage(PipelineStage):
                 "title": script_data["topic_title"],
                 "rendered_duration_seconds": lf_meta["duration_seconds"],
                 "rendered_size_mb": lf_meta["size_mb"],
-                "status": "videos_rendered",
+                "status": "videos_rendered_non_overlapping_subs",
             }
         )
 
         logger.log(
             "INFO",
             self.stage_id,
-            f"Rendered podcast_episode.mp4 ({lf_meta['duration_seconds']:.1f}s, {lf_meta['size_mb']} MB) and {len(shorts_rendered)} Shorts.",
+            f"Rendered podcast_episode.mp4 and {len(shorts_rendered)} Shorts with clean non-overlapping subtitles.",
         )
 
         return StageResult(

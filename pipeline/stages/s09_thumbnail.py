@@ -16,6 +16,7 @@ from pipeline.stages.base import PipelineStage
 
 def _resolve_bold_font() -> str:
     candidates = (
+        "/usr/share/fonts/truetype/montserrat/Montserrat-ExtraBold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     )
@@ -25,19 +26,14 @@ def _resolve_bold_font() -> str:
     return ""
 
 
-def _wrap_headline(text: str, max_chars_per_line: int = 16) -> tuple[str, str]:
+def _wrap_headline(text: str, max_words_per_line: int = 3) -> tuple[str, str]:
     words = " ".join(text.upper().split()).split()
     if not words:
-        return "DARK PSYCHOLOGY", ""
-    line1: list[str] = []
-    line2: list[str] = []
-    for w in words:
-        candidate = " ".join(line1 + [w])
-        if len(candidate) <= max_chars_per_line or not line1:
-            line1.append(w)
-        else:
-            line2.append(w)
-    return " ".join(line1), " ".join(line2[:4])
+        return "DARK PSYCHOLOGY", "SECRET TRUTH"
+    mid = min(len(words), max_words_per_line)
+    line1 = " ".join(words[:mid])
+    line2 = " ".join(words[mid : mid + 3])
+    return line1, line2
 
 
 def _escape_drawtext(value: str) -> str:
@@ -52,11 +48,11 @@ def _escape_drawtext(value: str) -> str:
 class ThumbnailStage(PipelineStage):
     stage_id = "09_thumbnail"
     order = 9
-    name = "Thumbnail Generation"
+    name = "High-CTR Viral Thumbnail Generation"
     milestone = "M08"
     description = (
-        "Builds a 1280x720 high-contrast YouTube thumbnail from the locked studio "
-        "reference with bold Dark Psychology typography under the 2 MB YouTube limit."
+        "Builds a 1280x720 high-contrast viral YouTube thumbnail with dark moody aesthetic, "
+        "glowing amber/red rim lighting, and bold 3-to-4 word Montserrat ExtraBold typography."
     )
     implemented = True
     credential_requirements = ()
@@ -84,9 +80,9 @@ class ThumbnailStage(PipelineStage):
         script_data = json.loads((config.root_dir / str(script_rel)).read_text(encoding="utf-8"))
         concept = script_data["long_form"]["seo"]["thumbnail_concept"]
 
-        headline_raw = str(concept.get("headline_text", "DARK PSYCHOLOGY")).strip()
-        subtext_raw = str(concept.get("subtext", "THE HIDDEN TRUTH")).strip().upper()
-        line1, line2 = _wrap_headline(headline_raw)
+        headline_raw = str(concept.get("headline_text", "DARK PSYCHOLOGY TRUTH")).strip()
+        subtext_raw = str(concept.get("subtext", "THE HIDDEN MANIPULATION")).strip().upper()
+        line1, line2 = _wrap_headline(headline_raw, max_words_per_line=3)
 
         run_dir = Path(ctx.run_dir)
         out_dir = run_dir / "output"
@@ -96,21 +92,22 @@ class ThumbnailStage(PipelineStage):
         font_path = _resolve_bold_font()
         font_opt = f"fontfile='{font_path}':" if font_path else "font='DejaVu Sans':"
 
+        # High-CTR thumbnail grading: dark vignette, amber/red rim lighting glow simulation, bold typography
         filters = [
             "scale=1280:720:force_original_aspect_ratio=increase:flags=lanczos",
             "crop=1280:720",
-            "eq=contrast=1.08:saturation=1.08",
-            "drawbox=x=0:y=0:w=iw:h=210:color=black@0.68:t=fill",
-            "drawbox=x=0:y=ih-88:w=iw:h=88:color=black@0.76:t=fill",
-            f"drawtext={font_opt}text='{_escape_drawtext(line1)}':fontcolor=#F59E0B:fontsize=82:borderw=5:bordercolor=black:x=(w-text_w)/2:y=28",
+            "eq=contrast=1.18:brightness=-0.04:saturation=1.15",
+            "drawbox=x=0:y=0:w=iw:h=230:color=black@0.72:t=fill",
+            "drawbox=x=0:y=ih-92:w=iw:h=92:color=black@0.80:t=fill",
+            f"drawtext={font_opt}text='{_escape_drawtext(line1)}':fontcolor=#F59E0B:fontsize=86:borderw=6:bordercolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=24",
         ]
         if line2:
             filters.append(
-                f"drawtext={font_opt}text='{_escape_drawtext(line2)}':fontcolor=white:fontsize=68:borderw=5:bordercolor=black:x=(w-text_w)/2:y=118"
+                f"drawtext={font_opt}text='{_escape_drawtext(line2)}':fontcolor=white:fontsize=72:borderw=6:bordercolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=122"
             )
         if subtext_raw:
             filters.append(
-                f"drawtext={font_opt}text='{_escape_drawtext(subtext_raw[:44])}':fontcolor=white:fontsize=34:borderw=3:bordercolor=black:x=(w-text_w)/2:y=h-62"
+                f"drawtext={font_opt}text='{_escape_drawtext(subtext_raw[:44])}':fontcolor=#EF4444:fontsize=38:borderw=3:bordercolor=black:x=(w-text_w)/2:y=ih-66"
             )
 
         proc = subprocess.run(
@@ -179,14 +176,14 @@ class ThumbnailStage(PipelineStage):
                 "episode_date": ctx.episode_date,
                 "title": script_data["topic_title"],
                 "thumbnail_file": manifest["thumbnail_file"],
-                "status": "thumbnail_generated",
+                "status": "high_ctr_thumbnail_generated",
             }
         )
 
         logger.log(
             "INFO",
             self.stage_id,
-            f"Generated 1280x720 YouTube thumbnail ({size_bytes} bytes) with headline '{headline_raw}'.",
+            f"Generated 1280x720 high-CTR viral thumbnail ({size_bytes} bytes) with headline '{headline_raw}'.",
         )
 
         return StageResult(

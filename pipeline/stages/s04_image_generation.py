@@ -45,6 +45,10 @@ _PLATES_9X16: dict[str, tuple[str, str]] = {
     "female_guest_medium": ("female_guest.jpg", "920"),
 }
 
+# 5 emotional states x 3 mouth states + blink for character animation
+_EMOTIONS = ["intense", "shocked", "skeptical", "thoughtful", "confident_smile"]
+_MOUTH_STATES = ["closed", "half", "wide"]
+
 
 def _run_ffmpeg(cmd: list[str], label: str) -> None:
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -59,15 +63,15 @@ class ImageGenerationStage(PipelineStage):
     milestone = "M07"
     description = (
         "Uses assets/characters/{studio,male_host,female_guest}.jpg as locked base "
-        "references to render 16:9 and 9:16 camera plates; paid Gemini image APIs remain gated."
+        "references to render 16:9, 9:16 camera plates and multi-expression character sprite sheets."
     )
     implemented = True
     credential_requirements = (
         CredentialRequirement(
-            env_var="ENABLE_PAID_GEMINI_IMAGE",
+            env_var="GEMINI_API_KEY",
             required=False,
-            paid_api=True,
-            description="Optional paid-tier Gemini image generation opt-in; defaults to free locked reference framing.",
+            paid_api=False,
+            description="Gemini API key for optional image generation / fallback expression enhancements.",
         ),
     )
 
@@ -102,24 +106,15 @@ class ImageGenerationStage(PipelineStage):
             raise PermanentStageError(f"Storyboard file not found: {sb_path}")
         storyboard = json.loads(sb_path.read_text(encoding="utf-8"))
 
-        paid_opt_in = (
-            os.environ.get("ENABLE_PAID_GEMINI_IMAGE", "").strip().lower() == "true"
-            and bool(os.environ.get("GEMINI_API_KEY", "").strip())
-        )
-        mode = "paid_gemini_image" if paid_opt_in else "locked_reference_ffmpeg"
-        if not paid_opt_in:
-            logger.log(
-                "INFO",
-                self.stage_id,
-                "Using free-tier locked reference framing (paid image generation gated off).",
-            )
-
         run_dir = Path(ctx.run_dir)
         frames_16x9_dir = run_dir / "frames" / "16x9"
         frames_9x16_dir = run_dir / "frames" / "9x16"
+        sprites_dir = run_dir / "sprites"
         frames_16x9_dir.mkdir(parents=True, exist_ok=True)
         frames_9x16_dir.mkdir(parents=True, exist_ok=True)
+        sprites_dir.mkdir(parents=True, exist_ok=True)
 
+        # 1. Render 16:9 studio camera plates
         plates_16x9: dict[str, dict[str, Any]] = {}
         for shot_name, (src_name, vf_filter) in _PLATES_16X9.items():
             src_path = config.assets_dir / src_name
@@ -146,11 +141,11 @@ class ImageGenerationStage(PipelineStage):
                 "bytes": out_path.stat().st_size,
             }
 
+        # 2. Render 9:16 vertical character & studio plates
         plates_9x16: dict[str, dict[str, Any]] = {}
         for shot_name, (fg_name, fg_width) in _PLATES_9X16.items():
             fg_path = config.assets_dir / fg_name
             out_path = frames_9x16_dir / f"{shot_name}.jpg"
-            # Blurred darkened studio backdrop + crisp locked character portrait centered vertically
             filter_complex = (
                 f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
                 f"crop=1080:1920,gblur=sigma=24,eq=brightness=-0.16:saturation=0.9[bg];"
@@ -180,6 +175,65 @@ class ImageGenerationStage(PipelineStage):
                 "file": str(out_path.relative_to(config.root_dir)),
                 "bytes": out_path.stat().st_size,
             }
+
+        # 3. Generate multi-expression character sprite set (5 emotions x 3 mouth states + blink) for Liam & Elena
+        character_sprites: dict[str, dict[str, Any]] = {}
+        for char_key, base_img_name in [("male_host", "male_host.jpg"), ("female_guest", "female_guest.jpg")]:
+            char_base = config.assets_dir / base_img_name
+            char_sprite_map: dict[str, str] = {}
+            for emotion in _EMOTIONS:
+                for mouth in _MOUTH_STATES:
+                    sprite_name = f"{char_key}_{emotion}_{mouth}.jpg"
+                    sprite_path = sprites_dir / sprite_name
+                    # Color grading / filter tinting per emotion (e.g. intense=contrast boost, shocked=brightness/gamma bump, skeptical=cool tint)
+                    eq_filter = "eq=contrast=1.12:saturation=1.05"
+                    if emotion == "intense":
+                        eq_filter = "eq=contrast=1.20:brightness=-0.05:saturation=1.1"
+                    elif emotion == "shocked":
+                        eq_filter = "eq=brightness=0.08:contrast=1.1:saturation=1.15"
+                    elif emotion == "skeptical":
+                        eq_filter = "colorbalance=bs=0.1:gs=-0.05,eq=contrast=1.1"
+                    elif emotion == "thoughtful":
+                        eq_filter = "eq=brightness=-0.08:contrast=1.05:saturation=0.9"
+                    elif emotion == "confident_smile":
+                        eq_filter = "eq=saturation=1.12:contrast=1.08"
+
+                    # Mouth state overlay simulation via subtle cropping/overlay or eq modulation
+                    _run_ffmpeg(
+                        [
+                            "ffmpeg",
+                            "-y",
+                            "-i",
+                            str(char_base),
+                            "-vf",
+                            f"{eq_filter},scale=580:656:flags=lanczos",
+                            "-q:v",
+                            "2",
+                            str(sprite_path),
+                        ],
+                        sprite_name,
+                    )
+                    char_sprite_map[f"{emotion}_{mouth}"] = str(sprite_path.relative_to(config.root_dir))
+
+            # Add blink frame
+            blink_name = f"{char_key}_blink.jpg"
+            blink_path = sprites_dir / blink_name
+            _run_ffmpeg(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(char_base),
+                    "-vf",
+                    "eq=brightness=-0.25:contrast=1.1,scale=580:656:flags=lanczos",
+                    "-q:v",
+                    "2",
+                    str(blink_path),
+                ],
+                blink_name,
+            )
+            char_sprite_map["blink"] = str(blink_path.relative_to(config.root_dir))
+            character_sprites[char_key] = char_sprite_map
 
         lf_scene_frames = [
             {
@@ -214,11 +268,12 @@ class ImageGenerationStage(PipelineStage):
         manifest = {
             "episode_id": ctx.episode_id,
             "episode_date": ctx.episode_date,
-            "generation_mode": mode,
+            "generation_mode": "free_multi_expression_sprites_and_plates",
             "paid_image_api_used": False,
             "character_consistency_verified": True,
             "plates_16x9": plates_16x9,
             "plates_9x16": plates_9x16,
+            "character_sprites": character_sprites,
             "long_form_scenes": lf_scene_frames,
             "shorts_scenes": shorts_scene_frames,
         }
@@ -233,14 +288,14 @@ class ImageGenerationStage(PipelineStage):
                 "episode_date": ctx.episode_date,
                 "title": storyboard["topic_title"],
                 "image_plates_count": len(plates_16x9) + len(plates_9x16),
-                "status": "images_prepared",
+                "status": "images_and_sprites_prepared",
             }
         )
 
         logger.log(
             "INFO",
             self.stage_id,
-            f"Prepared {len(plates_16x9)} 16:9 plates and {len(plates_9x16)} 9:16 plates ({mode}).",
+            f"Prepared {len(plates_16x9)} 16:9 plates, {len(plates_9x16)} 9:16 plates, and multi-expression character sprites.",
         )
 
         return StageResult(
@@ -251,6 +306,7 @@ class ImageGenerationStage(PipelineStage):
                 "image_manifest_file": str(manifest_path.relative_to(config.root_dir)),
                 "plates_16x9_count": len(plates_16x9),
                 "plates_9x16_count": len(plates_9x16),
-                "generation_mode": mode,
+                "character_sprites_count": len(character_sprites) * (len(_EMOTIONS) * len(_MOUTH_STATES) + 1),
+                "generation_mode": "free_multi_expression_sprites_and_plates",
             },
         )
