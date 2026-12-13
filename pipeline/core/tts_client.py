@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from pipeline.core.gemini_client import GEMINI_API_BASE
+from pipeline.core.gemini_client import GEMINI_API_BASE, get_configured_gemini_keys
 from pipeline.core.retry import PermanentStageError, TransientStageError, run_with_retry
 
 DEFAULT_TTS_MODEL = "gemini-3.8-flash-lite-tts"
@@ -74,7 +74,7 @@ def resolve_tts_backend(preferred_provider: str = "edge-tts") -> str:
         target = preferred_provider.strip().lower() or "edge-tts"
 
     has_edge = has_edge_tts_support()
-    has_gemini = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+    has_gemini = bool(get_configured_gemini_keys())
 
     if target == "edge-tts":
         if has_edge:
@@ -82,7 +82,7 @@ def resolve_tts_backend(preferred_provider: str = "edge-tts") -> str:
         if has_gemini:
             return "gemini-tts"
         raise PermanentStageError(
-            "Neither edge-tts nor GEMINI_API_KEY is available for voice synthesis."
+            "Neither edge-tts nor Gemini API keys (GEMINI_API_KEY/2/3) are available for voice synthesis."
         )
 
     if target == "gemini-tts":
@@ -240,9 +240,9 @@ def _synthesize_gemini_tts(
     raw_wav: Path,
     timeout_seconds: int = 90,
 ) -> None:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise PermanentStageError("GEMINI_API_KEY is missing for Gemini TTS.")
+    keys = get_configured_gemini_keys()
+    if not keys:
+        raise PermanentStageError("No GEMINI_API_KEY configured for Gemini TTS.")
 
     profile = GEMINI_VOICES.get(speaker, GEMINI_VOICES["male_host"])
     style_instruction = profile["style"]
@@ -276,37 +276,48 @@ def _synthesize_gemini_tts(
         },
     }
 
-    request = urllib.request.Request(
-        url=url,
-        data=json.dumps(payload).encode("utf-8"),
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-            "User-Agent": "aistudio-build",
-        },
-    )
-
-    try:
-        with urllib.request.urlopen(request, timeout=timeout_seconds) as resp:
-            raw_body = resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        err_body = ""
+    raw_body = ""
+    for k_idx, key in enumerate(keys):
+        request = urllib.request.Request(
+            url=url,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": key,
+                "User-Agent": "aistudio-build",
+            },
+        )
         try:
-            err_body = exc.read().decode("utf-8", errors="replace")[:500]
-        except Exception:
-            err_body = str(exc)
-        if exc.code in (400, 401, 403, 404):
-            raise PermanentStageError(
-                f"Gemini TTS rejected request (HTTP {exc.code}): {err_body}"
+            with urllib.request.urlopen(request, timeout=timeout_seconds) as resp:
+                raw_body = resp.read().decode("utf-8")
+            break
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:500]
+            except Exception:
+                err_body = str(exc)
+            if exc.code in (429, 503) and (k_idx + 1) < len(keys):
+                print(f"[GeminiTTS] HTTP {exc.code} on key {k_idx + 1}/{len(keys)}. Rotating to next key...")
+                continue
+            if exc.code in (400, 401, 403, 404):
+                if exc.code in (401, 403) and (k_idx + 1) < len(keys):
+                    continue
+                raise PermanentStageError(
+                    f"Gemini TTS rejected request (HTTP {exc.code}): {err_body}"
+                ) from exc
+            raise TransientStageError(
+                f"Gemini TTS temporary error (HTTP {exc.code}): {err_body}"
             ) from exc
-        raise TransientStageError(
-            f"Gemini TTS temporary error (HTTP {exc.code}): {err_body}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise TransientStageError(f"Network error calling Gemini TTS: {exc.reason}") from exc
-    except TimeoutError as exc:
-        raise TransientStageError("Gemini TTS request timed out.") from exc
+        except urllib.error.URLError as exc:
+            if (k_idx + 1) < len(keys):
+                continue
+            raise TransientStageError(f"Network error calling Gemini TTS: {exc.reason}") from exc
+        except TimeoutError as exc:
+            if (k_idx + 1) < len(keys):
+                continue
+            raise TransientStageError("Gemini TTS request timed out.") from exc
 
     try:
         parsed = json.loads(raw_body)

@@ -82,7 +82,13 @@ def inspect_environment_capabilities(config: PipelineConfig) -> dict[str, Any]:
             for name in config.preserve_files
         },
         "credentials_present": {
-            "GEMINI_API_KEY": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+            "GEMINI_API_KEY": bool(
+                os.environ.get("GEMINI_API_KEY", "").strip()
+                or os.environ.get("GEMINI_API_KEY_2", "").strip()
+                or os.environ.get("GEMINI_API_KEY_3", "").strip()
+            ),
+            "GEMINI_API_KEY_2": bool(os.environ.get("GEMINI_API_KEY_2", "").strip()),
+            "GEMINI_API_KEY_3": bool(os.environ.get("GEMINI_API_KEY_3", "").strip()),
             "GITHUB_TOKEN": bool(os.environ.get("GITHUB_TOKEN", "").strip()),
             "YOUTUBE_CLIENT_ID": bool(os.environ.get("YOUTUBE_CLIENT_ID", "").strip()),
             "YOUTUBE_CLIENT_SECRET": bool(os.environ.get("YOUTUBE_CLIENT_SECRET", "").strip()),
