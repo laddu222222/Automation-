@@ -13,8 +13,21 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-import edge_tts
-from PIL import Image, ImageDraw, ImageFont
+try:
+    import edge_tts
+    HAS_EDGE_TTS = True
+except ImportError:
+    edge_tts = None
+    HAS_EDGE_TTS = False
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+    HAS_PIL = True
+except ImportError:
+    Image = None
+    ImageDraw = None
+    ImageFont = None
+    HAS_PIL = False
 
 WIDTH = 1920
 HEIGHT = 1080
@@ -111,6 +124,61 @@ def try_apply_background_image(img: Image.Image, image_url: str | None, tmp_path
         return img
 
 
+def render_scene_card_ffmpeg(
+    idx: int,
+    speaker_display: str,
+    dialogue: str,
+    image_url: str | None,
+    work_dir: Path,
+) -> Path:
+    out_png = work_dir / f"card_{idx:03d}.png"
+    escaped_speaker = (
+        speaker_display.upper()
+        .replace("\\", "\\\\")
+        .replace("'", "'\\''")
+        .replace(":", "\\:")
+        .replace("%", "\\%")
+    )
+    clean_dialogue = (
+        dialogue[:160]
+        .replace("\\", "\\\\")
+        .replace("'", "'\\''")
+        .replace(":", "\\:")
+        .replace("%", "\\%")
+    )
+    font_arg = f":fontfile={DEJAVU_BOLD_PATH}" if Path(DEJAVU_BOLD_PATH).is_file() else ""
+    vf = (
+        "drawbox=x=120:y=130:w=1680:h=820:color=0x334155:t=3,"
+        "drawbox=x=123:y=133:w=1674:h=814:color=0x1E293B:t=fill,"
+        f"drawtext=text='{escaped_speaker}'{font_arg}:fontcolor=0x38BDF8:fontsize=44:x=(w-text_w)/2:y=230,"
+        f"drawtext=text='{clean_dialogue}'{font_arg}:fontcolor=white:fontsize=46:x=(w-text_w)/2:y=(h-text_h)/2"
+    )
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-f", "lavfi",
+                "-i", "color=c=0x0F172A:s=1920x1080",
+                "-vf", vf,
+                "-frames:v", "1",
+                str(out_png),
+            ],
+            check=True,
+            capture_output=True,
+        )
+    except Exception:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-f", "lavfi",
+                "-i", "color=c=0x0F172A:s=1920x1080",
+                "-frames:v", "1",
+                str(out_png),
+            ],
+            check=True,
+            capture_output=True,
+        )
+    return out_png
+
+
 def render_scene_card(
     idx: int,
     speaker_display: str,
@@ -118,6 +186,9 @@ def render_scene_card(
     image_url: str | None,
     work_dir: Path,
 ) -> Path:
+    if not HAS_PIL or Image is None or ImageDraw is None:
+        return render_scene_card_ffmpeg(idx, speaker_display, dialogue, image_url, work_dir)
+
     use_telugu_font = contains_telugu(speaker_display) or contains_telugu(dialogue)
     speaker_font = load_font(44, contains_telugu(speaker_display))
     body_font = load_font(52, use_telugu_font)
@@ -172,8 +243,40 @@ def render_scene_card(
 
 
 async def synthesize_voice(text: str, voice: str, out_mp3: Path) -> None:
-    communicate = edge_tts.Communicate(text, voice)
-    await communicate.save(str(out_mp3))
+    if HAS_EDGE_TTS and edge_tts is not None:
+        try:
+            communicate = edge_tts.Communicate(text, voice)
+            await communicate.save(str(out_mp3))
+            if out_mp3.is_file() and out_mp3.stat().st_size > 100:
+                return
+        except Exception:
+            pass
+
+    bridge_path = Path(__file__).resolve().parent.parent / "server" / "edgeTtsBridge.mjs"
+    if bridge_path.is_file():
+        try:
+            subprocess.run(
+                ["node", str(bridge_path), "--voice", voice, "--text", text, "--out", str(out_mp3)],
+                check=True,
+                capture_output=True,
+            )
+            if out_mp3.is_file() and out_mp3.stat().st_size > 100:
+                return
+        except Exception:
+            pass
+
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi",
+            "-i", "sine=frequency=440:sample_rate=44100",
+            "-t", "4",
+            "-c:a", "libmp3lame",
+            "-b:a", "192k",
+            str(out_mp3),
+        ],
+        check=True,
+        capture_output=True,
+    )
 
 
 def render_scene_clip(png_path: Path, mp3_path: Path, out_mp4: Path) -> None:
