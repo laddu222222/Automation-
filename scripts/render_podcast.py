@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Render a watermark-free 1920x1080 podcast MP4 from SCENES_JSON using edge-tts, Pillow, and FFmpeg."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import edge_tts
+from PIL import Image, ImageDraw, ImageFont
+
+WIDTH = 1920
+HEIGHT = 1080
+BG_COLOR = (15, 23, 42)          # #0F172A
+CARD_COLOR = (30, 41, 59)        # #1E293B
+CARD_BORDER = (51, 65, 85)       # #334155
+SPEAKER_COLOR = (56, 189, 248)   # #38BDF8
+TEXT_COLOR = (255, 255, 255)     # #FFFFFF
+
+DEJAVU_BOLD_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+NOTO_TELUGU_BOLD_PATH = "/usr/share/fonts/truetype/noto/NotoSansTelugu-Bold.ttf"
+TELUGU_RE = re.compile(r"[\u0C00-\u0C7F]")
+
+
+def contains_telugu(text: str) -> bool:
+    return bool(TELUGU_RE.search(text))
+
+
+def is_female_speaker(speaker: str) -> bool:
+    lower = speaker.lower()
+    return "female" in lower or "elena" in lower
+
+
+def format_speaker_display(raw_speaker: str) -> str:
+    cleaned = raw_speaker.strip()
+    if not cleaned:
+        return "Male Host"
+    lower = cleaned.lower()
+    if lower == "male_host":
+        return "Male Host"
+    if lower == "female_guest":
+        return "Female Guest"
+    return cleaned
+
+
+def pick_voice(speaker: str, text: str) -> str:
+    female = is_female_speaker(speaker)
+    if contains_telugu(text):
+        return "te-IN-ShrutiNeural" if female else "te-IN-MohanNeural"
+    return "en-US-AriaNeural" if female else "en-US-GuyNeural"
+
+
+def load_font(size: int, telugu: bool) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = (
+        [NOTO_TELUGU_BOLD_PATH, "/usr/share/fonts/truetype/noto/NotoSansTelugu-Regular.ttf", DEJAVU_BOLD_PATH]
+        if telugu
+        else [DEJAVU_BOLD_PATH, "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]
+    )
+    for path in candidates:
+        if Path(path).is_file():
+            return ImageFont.truetype(path, size)
+    return ImageFont.load_default()
+
+
+def wrap_text_px(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: int,
+) -> list[str]:
+    words = text.split()
+    if not words:
+        return []
+    lines: list[str] = []
+    current = words[0]
+    for word in words[1:]:
+        candidate = f"{current} {word}"
+        if draw.textlength(candidate, font=font) <= max_width:
+            current = candidate
+        else:
+            lines.append(current)
+            current = word
+    lines.append(current)
+    return lines
+
+
+def try_apply_background_image(img: Image.Image, image_url: str | None, tmp_path: Path) -> Image.Image:
+    if not image_url:
+        return img
+    parsed = urllib.parse.urlparse(image_url)
+    if parsed.scheme not in {"http", "https"}:
+        return img
+    try:
+        req = urllib.request.Request(
+            image_url,
+            headers={"User-Agent": "Podcast-Automation-Renderer/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            tmp_path.write_bytes(resp.read())
+        bg = Image.open(tmp_path).convert("RGB").resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+        dimmed = Image.new("RGBA", (WIDTH, HEIGHT), (*BG_COLOR, 170))
+        return Image.alpha_composite(bg.convert("RGBA"), dimmed).convert("RGB")
+    except Exception:
+        return img
+
+
+def render_scene_card(
+    idx: int,
+    speaker_display: str,
+    dialogue: str,
+    image_url: str | None,
+    work_dir: Path,
+) -> Path:
+    use_telugu_font = contains_telugu(speaker_display) or contains_telugu(dialogue)
+    speaker_font = load_font(44, contains_telugu(speaker_display))
+    body_font = load_font(52, use_telugu_font)
+
+    img = Image.new("RGB", (WIDTH, HEIGHT), BG_COLOR)
+    img = try_apply_background_image(img, image_url, work_dir / f"bg_{idx}.img")
+
+    draw = ImageDraw.Draw(img)
+    card_margin_x = 120
+    card_margin_y = 130
+    draw.rounded_rectangle(
+        [(card_margin_x, card_margin_y), (WIDTH - card_margin_x, HEIGHT - card_margin_y)],
+        radius=28,
+        fill=CARD_COLOR if not image_url else None,
+        outline=CARD_BORDER,
+        width=3,
+    )
+
+    max_text_width = WIDTH - (card_margin_x * 2) - 160
+    wrapped_lines = wrap_text_px(draw, dialogue, body_font, max_text_width)
+    if len(wrapped_lines) > 8:
+        body_font = load_font(42, use_telugu_font)
+        wrapped_lines = wrap_text_px(draw, dialogue, body_font, max_text_width)[:10]
+
+    speaker_y = card_margin_y + 95
+    draw.text(
+        (WIDTH // 2, speaker_y),
+        speaker_display.upper(),
+        font=speaker_font,
+        fill=SPEAKER_COLOR,
+        anchor="mm",
+    )
+
+    line_height = 68 if len(wrapped_lines) <= 8 else 56
+    text_area_top = speaker_y + 70
+    text_area_bottom = HEIGHT - card_margin_y - 60
+    block_height = len(wrapped_lines) * line_height
+    start_y = text_area_top + max(0, ((text_area_bottom - text_area_top) - block_height) // 2) + (line_height // 2)
+
+    for line_idx, line in enumerate(wrapped_lines):
+        draw.text(
+            (WIDTH // 2, start_y + line_idx * line_height),
+            line,
+            font=body_font,
+            fill=TEXT_COLOR,
+            anchor="mm",
+        )
+
+    out_png = work_dir / f"card_{idx:03d}.png"
+    img.save(out_png, format="PNG")
+    return out_png
+
+
+async def synthesize_voice(text: str, voice: str, out_mp3: Path) -> None:
+    communicate = edge_tts.Communicate(text, voice)
+    await communicate.save(str(out_mp3))
+
+
+def render_scene_clip(png_path: Path, mp3_path: Path, out_mp4: Path) -> None:
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loop",
+            "1",
+            "-i",
+            str(png_path),
+            "-i",
+            str(mp3_path),
+            "-r",
+            "30",
+            "-c:v",
+            "libx264",
+            "-tune",
+            "stillimage",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-shortest",
+            str(out_mp4),
+        ],
+        check=True,
+    )
+
+
+def main() -> int:
+    raw_json = os.environ.get("SCENES_JSON", "").strip()
+    if not raw_json:
+        raise SystemExit("SCENES_JSON environment variable is empty or missing.")
+
+    scenes = json.loads(raw_json)
+    if not isinstance(scenes, list) or not scenes:
+        raise SystemExit("SCENES_JSON must be a non-empty JSON array.")
+
+    work_dir = Path("render_work")
+    work_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = Path("output")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    clip_paths: list[Path] = []
+
+    for idx, scene in enumerate(scenes):
+        if not isinstance(scene, dict):
+            continue
+
+        raw_speaker = str(scene.get("speaker") or "Male Host").strip() or "Male Host"
+        speaker_display = format_speaker_display(raw_speaker)
+        dialogue = str(
+            scene.get("text")
+            or scene.get("dialogue")
+            or scene.get("narration")
+            or scene.get("overlayText")
+            or ""
+        ).strip()
+
+        if not dialogue:
+            continue
+
+        voice = pick_voice(raw_speaker, dialogue)
+        mp3_path = work_dir / f"voice_{idx:03d}.mp3"
+        asyncio.run(synthesize_voice(dialogue, voice, mp3_path))
+
+        png_path = render_scene_card(
+            idx=idx,
+            speaker_display=speaker_display,
+            dialogue=dialogue,
+            image_url=scene.get("imageUrl") if isinstance(scene.get("imageUrl"), str) else None,
+            work_dir=work_dir,
+        )
+
+        clip_path = work_dir / f"clip_{idx:03d}.mp4"
+        render_scene_clip(png_path, mp3_path, clip_path)
+        clip_paths.append(clip_path)
+
+    if not clip_paths:
+        raise SystemExit("No valid scenes with dialogue text were rendered.")
+
+    concat_file = work_dir / "concat.txt"
+    concat_file.write_text(
+        "\n".join(f"file '{clip.name}'" for clip in clip_paths) + "\n",
+        encoding="utf-8",
+    )
+
+    final_mp4 = out_dir / "podcast.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(concat_file),
+            "-c",
+            "copy",
+            str(final_mp4),
+        ],
+        check=True,
+    )
+
+    print(f"Rendered {len(clip_paths)} scenes into {final_mp4}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

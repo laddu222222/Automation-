@@ -1,0 +1,43 @@
+name: Render Podcast MP4 (Watermark-Free)
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenes_json:
+        description: 'JSON array of podcast scenes ({ speaker, text/dialogue/narration })'
+        required: true
+        type: string
+
+jobs:
+  render-mp4:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install FFmpeg and Fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core fonts-noto-core
+
+      - name: Install edge-tts and Pillow
+        run: |
+          python -m pip install --upgrade pip
+          pip install edge-tts pillow
+
+      - name: Render Watermark-Free Podcast MP4
+        env:
+          SCENES_JSON: ${{ github.event.inputs.scenes_json }}
+        run: python scripts/render_podcast.py
+
+      - name: Upload Watermark-Free MP4 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: podcast-mp4
+          path: output/podcast.mp4
+          retention-days: 7
