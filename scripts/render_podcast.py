@@ -232,25 +232,26 @@ def main() -> int:
 
         raw_speaker = str(scene.get("speaker") or "Male Host").strip() or "Male Host"
         speaker_display = format_speaker_display(raw_speaker)
-        dialogue = str(
+        tts_text = str(
             scene.get("text")
             or scene.get("dialogue")
             or scene.get("narration")
             or scene.get("overlayText")
             or ""
         ).strip()
+        card_text = str(scene.get("subtitleText") or tts_text).strip()
 
-        if not dialogue:
+        if not tts_text:
             continue
 
-        voice = pick_voice(raw_speaker, dialogue)
+        voice = pick_voice(raw_speaker, tts_text)
         mp3_path = work_dir / f"voice_{idx:03d}.mp3"
-        asyncio.run(synthesize_voice(dialogue, voice, mp3_path))
+        asyncio.run(synthesize_voice(tts_text, voice, mp3_path))
 
         png_path = render_scene_card(
             idx=idx,
             speaker_display=speaker_display,
-            dialogue=dialogue,
+            dialogue=card_text or tts_text,
             image_url=scene.get("imageUrl") if isinstance(scene.get("imageUrl"), str) else None,
             work_dir=work_dir,
         )

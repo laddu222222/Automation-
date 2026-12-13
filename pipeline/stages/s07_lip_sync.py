@@ -27,16 +27,60 @@ def _log_ffmpeg_failure(
     stderr: str,
     logger: PipelineLogger | None,
 ) -> str:
-    cmd_str = shlex.join(cmd)
     detail = (
         f"[07_lip_sync] {label} failed (returncode={returncode})\n"
-        f"Command: {cmd_str}\n"
+        f"Command: {shlex.join(cmd)}\n"
         f"Stderr:\n{stderr.strip()}"
     )
     print(detail, file=sys.stderr, flush=True)
     if logger is not None:
         logger.log("WARNING", "07_lip_sync", detail)
     return detail
+
+
+def _create_speaker_badge_png(speaker: str, out_png: Path) -> Path | None:
+    """Create a subtle transparent PNG pill badge for the active speaker via Pillow."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception:
+        return None
+
+    is_male = "male" in speaker.lower() or "liam" in speaker.lower()
+    label = "LIAM · HOST" if is_male else "ELENA · GUEST"
+    accent = (56, 189, 248, 255) if is_male else (245, 158, 11, 255)
+    border = (56, 189, 248, 190) if is_male else (245, 158, 11, 190)
+
+    w, h = 320, 56
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle(
+        [(1, 1), (w - 2, h - 2)],
+        radius=26,
+        fill=(15, 23, 42, 215),
+        outline=border,
+        width=2,
+    )
+    draw.ellipse([(22, 19), (38, 35)], fill=accent)
+
+    font = None
+    for font_candidate in (
+        "/usr/share/fonts/truetype/montserrat/Montserrat-ExtraBold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ):
+        if Path(font_candidate).is_file():
+            try:
+                font = ImageFont.truetype(font_candidate, 22)
+                break
+            except Exception:
+                pass
+    if font is None:
+        font = ImageFont.load_default()
+
+    draw.text((54, h // 2), label, font=font, fill=(248, 250, 252, 255), anchor="lm")
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out_png, format="PNG")
+    return out_png
 
 
 def _mux_fallback_clip(
@@ -106,68 +150,155 @@ def _mux_fallback_clip(
         raise PermanentStageError(detail)
 
 
-def _render_animated_clip_with_opencv(
+def _render_dynamic_scene_with_waveform(
     plate_path: Path,
+    base_clip_path: Path,
+    voice_track_path: Path | None,
+    badge_png: Path | None,
     out_mp4: Path,
     duration_sec: float,
-    emotion: str,
     speaker: str,
     width: int,
     height: int,
-    base_clip_path: Path | None = None,
-    voice_track_path: Path | None = None,
     logger: PipelineLogger | None = None,
 ) -> tuple[float, bool]:
-    """Render an animated clip using a valid single -vf filtergraph, falling back to Stage 05+06 mux on error."""
+    """Overlay live audio waveform bar + active-speaker pill badge onto Stage 05 dynamic clip."""
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
-    frames = max(_FPS, int(round(duration_sec * _FPS)))
+    is_vertical = height > width
+    wave_w = 520 if is_vertical else 640
+    wave_h = 64
+    box_w = wave_w + 40
+    box_h = wave_h + 20
+    # Bottom safe zone cleanly above subtitles (16:9 MarginV=95, 9:16 MarginV=260)
+    box_y_expr = "ih-494" if is_vertical else "ih-294"
+    wave_y_expr = "H-484" if is_vertical else "H-284"
 
-    zoom = "min(1.0+0.03*sin(on*0.05),1.04)"
-    if emotion == "intense":
-        zoom = "min(1.0+0.05*sin(on*0.08),1.06)"
-    elif emotion == "shocked":
-        zoom = "1.03"
+    is_male = "male" in speaker.lower() or "liam" in speaker.lower()
+    wave_color = "0x38BDF8" if is_male else "0xF59E0B"
+    badge_fallback_color = "#38BDF8@0.92" if is_male else "#F59E0B@0.92"
 
-    # Single -vf chain (never combined with -filter_complex); eq uses eval=frame with 't' (not 'on'),
-    # and trailing scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p guarantees even libx264 dimensions.
-    vf = (
-        f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
-        f"crop={width}:{height},"
-        f"zoompan=z='{zoom}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={_FPS},"
-        "eq=brightness='0.02*sin(t*2.4)':eval=frame:contrast=1.08:saturation=1.05,"
-        "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"
-    )
+    use_base_clip = base_clip_path.is_file()
+    video_input = str(base_clip_path) if use_base_clip else str(plate_path)
+    has_audio = voice_track_path is not None and voice_track_path.is_file()
+    has_badge = badge_png is not None and badge_png.is_file()
 
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        str(plate_path),
-        "-t",
-        str(duration_sec),
-        "-vf",
-        vf,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "23",
-        "-pix_fmt",
-        "yuv420p",
-        str(out_mp4),
-    ]
+    if has_audio:
+        base_chain = (
+            f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height},tpad=stop_mode=clone:stop_duration=15,"
+            "eq=brightness='0.012*sin(t*2.4)':eval=frame:contrast=1.05:saturation=1.04,"
+            f"drawbox=x=(iw-{box_w})/2:y={box_y_expr}:w={box_w}:h={box_h}:color=#0F172A@0.74:t=fill"
+        )
+        if not has_badge:
+            base_chain += f",drawbox=x=iw-44:y=36:w=18:h=18:color={badge_fallback_color}:t=fill"
+        base_chain += "[vbg];"
+
+        wave_chain = (
+            f"[1:a]aformat=channel_layouts=mono,"
+            f"showwaves=s={wave_w}x{wave_h}:mode=cline:rate={_FPS}:colors={wave_color},"
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=rgba,colorkey=0x000000:0.08:0.2[wave];"
+        )
+
+        if has_badge:
+            overlay_chain = (
+                f"[vbg][wave]overlay=(W-w)/2:{wave_y_expr}:shortest=1[vwave];"
+                "[vwave][2:v]overlay=W-w-44:40,"
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[vout]"
+            )
+            cmd = [
+                "ffmpeg",
+                "-y",
+                *([] if use_base_clip else ["-loop", "1"]),
+                "-i",
+                video_input,
+                "-i",
+                str(voice_track_path),
+                "-i",
+                str(badge_png),
+                "-filter_complex",
+                base_chain + wave_chain + overlay_chain,
+                "-map",
+                "[vout]",
+                "-t",
+                str(duration_sec),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+                str(out_mp4),
+            ]
+        else:
+            overlay_chain = (
+                f"[vbg][wave]overlay=(W-w)/2:{wave_y_expr}:shortest=1,"
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[vout]"
+            )
+            cmd = [
+                "ffmpeg",
+                "-y",
+                *([] if use_base_clip else ["-loop", "1"]),
+                "-i",
+                video_input,
+                "-i",
+                str(voice_track_path),
+                "-filter_complex",
+                base_chain + wave_chain + overlay_chain,
+                "-map",
+                "[vout]",
+                "-t",
+                str(duration_sec),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+                str(out_mp4),
+            ]
+    else:
+        # No audio file available: keep simple single -vf filtergraph (never mixed with -filter_complex)
+        vf = (
+            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height},"
+            "eq=brightness='0.012*sin(t*2.4)':eval=frame:contrast=1.05:saturation=1.04,"
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"
+        )
+        cmd = [
+            "ffmpeg",
+            "-y",
+            *([] if use_base_clip else ["-loop", "1"]),
+            "-i",
+            video_input,
+            "-t",
+            str(duration_sec),
+            "-vf",
+            vf,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            str(out_mp4),
+        ]
 
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         detail = _log_ffmpeg_failure(
-            f"lip-sync render for {out_mp4.name}",
+            f"waveform/badge render for {out_mp4.name}",
             cmd,
             proc.returncode,
             proc.stderr,
             logger,
         )
-        if base_clip_path is not None and base_clip_path.is_file():
+        if base_clip_path.is_file():
             if logger is not None:
                 logger.log(
                     "WARNING",
@@ -194,8 +325,8 @@ class LipSyncStage(PipelineStage):
     name = "Full-Video Character Animation & Lip-Sync"
     milestone = "M07"
     description = (
-        "Drives 100% free full-video character animation, multi-expression facial dynamics, "
-        "and audio-driven lip-sync across long-form video and Shorts using Python, OpenCV, and FFmpeg."
+        "Overlays live audio-driven FFmpeg showwaves bars, active-speaker pill badges, and subtle lighting "
+        "pulses onto dynamic Stage 05 camera cuts at zero cost."
     )
     implemented = True
     credential_requirements = ()
@@ -234,18 +365,33 @@ class LipSyncStage(PipelineStage):
         )
 
         lf_audio_map: dict[int, Path] = {}
+        lf_dur_map: dict[int, float] = {}
         shorts_audio_map: dict[tuple[int, int], Path] = {}
+        shorts_dur_map: dict[tuple[int, int], float] = {}
+
         if voice_manifest:
-            for vt in voice_manifest.get("long_form", {}).get("turns", []):
+            pause_sec = float(voice_manifest.get("inter_turn_pause_seconds", 0.28))
+            lf_turns = voice_manifest.get("long_form", {}).get("turns", [])
+            for idx, vt in enumerate(lf_turns):
+                t_idx = int(vt["turn_index"])
                 if vt.get("audio_file"):
-                    lf_audio_map[int(vt["turn_index"])] = config.root_dir / str(vt["audio_file"])
+                    lf_audio_map[t_idx] = config.root_dir / str(vt["audio_file"])
+                extra = pause_sec if idx < len(lf_turns) - 1 else 0.0
+                lf_dur_map[t_idx] = round(float(vt["duration_sec"]) + extra, 3)
+
             for sh in voice_manifest.get("shorts", []):
                 s_idx = int(sh["short_index"])
-                for vt in sh.get("turns", []):
+                s_turns = sh.get("turns", [])
+                for j_idx, vt in enumerate(s_turns):
+                    t_idx = int(vt["turn_index"])
                     if vt.get("audio_file"):
-                        shorts_audio_map[(s_idx, int(vt["turn_index"]))] = config.root_dir / str(
-                            vt["audio_file"]
-                        )
+                        shorts_audio_map[(s_idx, t_idx)] = config.root_dir / str(vt["audio_file"])
+                    extra = pause_sec if j_idx < len(s_turns) - 1 else 0.0
+                    shorts_dur_map[(s_idx, t_idx)] = round(float(vt["duration_sec"]) + extra, 3)
+
+        badges_dir = run_dir / "badges"
+        male_badge = _create_speaker_badge_png("male_host", badges_dir / "male_host_badge.png")
+        female_badge = _create_speaker_badge_png("female_guest", badges_dir / "female_guest_badge.png")
 
         anim_clips_16x9_dir = run_dir / "clips" / "16x9_animated"
         anim_clips_9x16_dir = run_dir / "clips" / "9x16_animated"
@@ -255,33 +401,35 @@ class LipSyncStage(PipelineStage):
         logger.log(
             "INFO",
             self.stage_id,
-            "Executing Python + OpenCV + FFmpeg free character animation & audio-driven lip-sync engine.",
+            "Rendering live showwaves audio bars and active-speaker badges onto Stage 05 dynamic clips.",
         )
 
         jobs: list[
-            tuple[str, Path, Path, Path, Path | None, float, str, str, int, int, dict[str, Any]]
+            tuple[str, Path, Path, Path | None, Path | None, float, str, int, int, dict[str, Any]]
         ] = []
 
-        # Long-form animation jobs
         for clip_meta in clips_manifest["long_form"]["clips"]:
             s_num = int(clip_meta["scene_index"])
-            dur = float(clip_meta["actual_duration_sec"])
+            dur = lf_dur_map.get(s_num, float(clip_meta["actual_duration_sec"]))
             plate_path = config.root_dir / str(clip_meta["source_frame"])
             base_clip_path = config.root_dir / str(clip_meta["clip_file"])
             voice_track_path = lf_audio_map.get(s_num)
-            speaker = clip_meta["speaker"]
+            speaker = str(clip_meta["speaker"])
+            badge_png = (
+                male_badge
+                if ("male" in speaker.lower() or "liam" in speaker.lower())
+                else female_badge
+            )
             out_mp4 = anim_clips_16x9_dir / f"scene_{s_num:02d}.mp4"
-            emotion = "confident_smile" if s_num % 2 == 0 else "intense"
 
             jobs.append(
                 (
                     "16x9",
                     plate_path,
                     base_clip_path,
-                    out_mp4,
                     voice_track_path,
+                    badge_png,
                     dur,
-                    emotion,
                     speaker,
                     1920,
                     1080,
@@ -297,28 +445,30 @@ class LipSyncStage(PipelineStage):
                 )
             )
 
-        # Shorts animation jobs
         for sh in clips_manifest["shorts"]:
             sh_idx = int(sh["short_index"])
             for clip_meta in sh["clips"]:
                 s_num = int(clip_meta["scene_index"])
-                dur = float(clip_meta["actual_duration_sec"])
+                dur = shorts_dur_map.get((sh_idx, s_num), float(clip_meta["actual_duration_sec"]))
                 plate_path = config.root_dir / str(clip_meta["source_frame"])
                 base_clip_path = config.root_dir / str(clip_meta["clip_file"])
                 voice_track_path = shorts_audio_map.get((sh_idx, s_num))
-                speaker = clip_meta["speaker"]
+                speaker = str(clip_meta["speaker"])
+                badge_png = (
+                    male_badge
+                    if ("male" in speaker.lower() or "liam" in speaker.lower())
+                    else female_badge
+                )
                 out_mp4 = anim_clips_9x16_dir / f"short_{sh_idx}_beat_{s_num:02d}.mp4"
-                emotion = "intense" if s_num == 1 else "confident_smile"
 
                 jobs.append(
                     (
                         f"short_{sh_idx}",
                         plate_path,
                         base_clip_path,
-                        out_mp4,
                         voice_track_path,
+                        badge_png,
                         dur,
-                        emotion,
                         speaker,
                         1080,
                         1920,
@@ -336,19 +486,20 @@ class LipSyncStage(PipelineStage):
                 )
 
         def _worker(
-            job: tuple[str, Path, Path, Path, Path | None, float, str, str, int, int, dict[str, Any]],
+            job: tuple[str, Path, Path, Path | None, Path | None, float, str, int, int, dict[str, Any]],
         ) -> dict[str, Any]:
-            kind, plate, base_clip, out_mp4, voice_track, dur, emotion, speaker, w, h, meta = job
-            _, used_fallback = _render_animated_clip_with_opencv(
+            kind, plate, base_clip, voice_track, badge_png, dur, speaker, w, h, meta = job
+            out_mp4 = config.root_dir / str(meta["clip_file"])
+            _, used_fallback = _render_dynamic_scene_with_waveform(
                 plate_path=plate,
+                base_clip_path=base_clip,
+                voice_track_path=voice_track,
+                badge_png=badge_png,
                 out_mp4=out_mp4,
                 duration_sec=dur,
-                emotion=emotion,
                 speaker=speaker,
                 width=w,
                 height=h,
-                base_clip_path=base_clip,
-                voice_track_path=voice_track,
                 logger=logger,
             )
             return {
@@ -380,8 +531,8 @@ class LipSyncStage(PipelineStage):
             "episode_id": ctx.episode_id,
             "episode_date": ctx.episode_date,
             "topic_title": clips_manifest["topic_title"],
-            "lip_sync_provider": "opencv_audio_driven_phoneme_rms",
-            "mode": "free_full_video_character_animation",
+            "lip_sync_provider": "ffmpeg_showwaves_speaker_badge_overlay",
+            "mode": "free_cpu_dynamic_podcast_edit",
             "paid_lipsync_api_used": False,
             "fallback_mux_count": fallback_count,
             "long_form": {
@@ -402,7 +553,7 @@ class LipSyncStage(PipelineStage):
                 "episode_id": ctx.episode_id,
                 "episode_date": ctx.episode_date,
                 "title": clips_manifest["topic_title"],
-                "lip_sync_mode": "free_full_video_character_animation",
+                "lip_sync_mode": "free_cpu_dynamic_podcast_edit",
                 "status": "lipsync_and_animation_completed",
             }
         )
@@ -410,7 +561,7 @@ class LipSyncStage(PipelineStage):
         logger.log(
             "INFO",
             self.stage_id,
-            f"Rendered {len(lf_anim_clips)} animated long-form and {sum(s['clip_count'] for s in shorts_anim_clips)} animated Shorts clips (fallback mux count={fallback_count}).",
+            f"Rendered {len(lf_anim_clips)} dynamic long-form and {sum(s['clip_count'] for s in shorts_anim_clips)} Shorts clips (fallback mux count={fallback_count}).",
         )
 
         return StageResult(
@@ -419,7 +570,7 @@ class LipSyncStage(PipelineStage):
             status="completed",
             outputs={
                 "lipsync_manifest_file": str(manifest_path.relative_to(config.root_dir)),
-                "mode": "free_full_video_character_animation",
+                "mode": "free_cpu_dynamic_podcast_edit",
                 "paid_lipsync_api_used": False,
                 "fallback_mux_count": fallback_count,
             },

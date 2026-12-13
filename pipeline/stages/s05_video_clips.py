@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -18,82 +20,182 @@ from pipeline.core.tts_client import probe_audio_duration
 from pipeline.stages.base import PipelineStage
 
 _FPS = 24
+_SHOT_SWITCH_SECONDS = 4.5
 
 
-def _build_zoompan_filter(motion_preset: str, frames: int, width: int, height: int) -> str:
+def _log_ffmpeg_failure(
+    label: str,
+    cmd: list[str],
+    returncode: int,
+    stderr: str,
+    logger: PipelineLogger | None,
+) -> str:
+    detail = (
+        f"[05_video_clips] {label} failed (returncode={returncode})\n"
+        f"Command: {shlex.join(cmd)}\n"
+        f"Stderr:\n{stderr.strip()}"
+    )
+    print(detail, file=sys.stderr, flush=True)
+    if logger is not None:
+        logger.log("WARNING", "05_video_clips", detail)
+    return detail
+
+
+def _build_zoompan_expr(motion_preset: str, frames: int, width: int, height: int) -> str:
     denom = max(1, frames - 1)
     if motion_preset == "slow_pull_out":
-        expr = (
-            f"zoompan=z='max(1.08-0.08*on/{denom},1.0)':d={frames}:"
+        return (
+            f"zoompan=z='max(1.08-0.06*on/{denom},1.0)':d={frames}:"
             f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={_FPS}"
         )
-    elif motion_preset == "gentle_pan_left":
-        expr = (
-            f"zoompan=z='1.06':d={frames}:"
+    if motion_preset == "gentle_pan_left":
+        return (
+            f"zoompan=z='1.05':d={frames}:"
             f"x='max(0,(iw-iw/zoom)*(1.0-on/{denom}))':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={_FPS}"
         )
-    elif motion_preset == "gentle_pan_right":
-        expr = (
-            f"zoompan=z='1.06':d={frames}:"
+    if motion_preset == "gentle_pan_right":
+        return (
+            f"zoompan=z='1.05':d={frames}:"
             f"x='min(iw-iw/zoom,(iw-iw/zoom)*(on/{denom}))':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={_FPS}"
         )
-    elif motion_preset == "subtle_hold":
-        expr = (
-            f"zoompan=z='1.02+0.02*on/{denom}':d={frames}:"
+    if motion_preset == "subtle_hold":
+        return (
+            f"zoompan=z='1.01+0.025*sin(on*0.08)':d={frames}:"
             f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={_FPS}"
         )
-    else:
-        # slow_push_in (default)
-        expr = (
-            f"zoompan=z='min(1.0+0.08*on/{denom},1.08)':d={frames}:"
-            f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={_FPS}"
+    return (
+        f"zoompan=z='min(1.0+0.06*on/{denom},1.06)':d={frames}:"
+        f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={_FPS}"
+    )
+
+
+def _resolve_camera_plates(
+    config: PipelineConfig,
+    image_manifest: dict[str, Any],
+    aspect: str,
+    speaker: str,
+    fallback_plate: Path,
+) -> tuple[Path, Path]:
+    """Return (wide_plate, active_speaker_plate) for automatic camera switching."""
+    is_male = "male" in speaker.lower() or "liam" in speaker.lower()
+
+    if aspect == "16x9":
+        plates = image_manifest.get("plates_16x9") or {}
+        wide_rel = (plates.get("two_shot_wide") or {}).get("file")
+        spk_key = "male_host_closeup" if is_male else "female_guest_closeup"
+        spk_rel = (plates.get(spk_key) or {}).get("file")
+        wide_path = config.root_dir / str(wide_rel) if wide_rel else fallback_plate
+        spk_path = config.root_dir / str(spk_rel) if spk_rel else fallback_plate
+        return (
+            wide_path if wide_path.is_file() else fallback_plate,
+            spk_path if spk_path.is_file() else fallback_plate,
         )
-    return expr
+
+    plates = image_manifest.get("plates_9x16") or {}
+    med_key = "male_host_medium" if is_male else "female_guest_medium"
+    close_key = "male_host_closeup" if is_male else "female_guest_closeup"
+    wide_rel = (plates.get(med_key) or {}).get("file")
+    spk_rel = (plates.get(close_key) or {}).get("file")
+    wide_path = config.root_dir / str(wide_rel) if wide_rel else fallback_plate
+    spk_path = config.root_dir / str(spk_rel) if spk_rel else fallback_plate
+    return (
+        wide_path if wide_path.is_file() else fallback_plate,
+        spk_path if spk_path.is_file() else fallback_plate,
+    )
 
 
 def _render_motion_clip(
-    plate_path: Path,
+    wide_plate: Path,
+    speaker_plate: Path,
     out_mp4: Path,
     duration_sec: float,
     motion_preset: str,
+    scene_index: int,
     width: int,
     height: int,
+    logger: PipelineLogger | None = None,
 ) -> float:
-    """Render an animated MP4 clip from a character-locked plate using ffmpeg zoompan."""
+    """Render CPU-fast alternating wide/speaker framing clip with smooth zoom/breathing motion."""
     existing_dur = probe_audio_duration(out_mp4)
     if existing_dur > 0.3 and abs(existing_dur - duration_sec) <= 0.25:
         return round(existing_dur, 3)
 
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     frames = max(_FPS, int(round(duration_sec * _FPS)))
-    vf = _build_zoompan_filter(motion_preset, frames, width, height)
 
-    proc = subprocess.run(
-        [
+    # Alternate framing every ~4.5s whenever duration exceeds a single shot beat and plates differ
+    if duration_sec > _SHOT_SWITCH_SECONDS and wide_plate.resolve() != speaker_plate.resolve():
+        cycle = _SHOT_SWITCH_SECONDS * 2.0
+        enable_expr = (
+            f"gte(mod(t,{cycle:.1f}),{_SHOT_SWITCH_SECONDS:.1f})"
+            if scene_index % 2 == 1
+            else f"lt(mod(t,{cycle:.1f}),{_SHOT_SWITCH_SECONDS:.1f})"
+        )
+        zp_wide = _build_zoompan_expr("subtle_hold", frames, width, height)
+        zp_spk = _build_zoompan_expr(motion_preset, frames, width, height)
+        filter_complex = (
+            f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={width}:{height},{zp_wide}[wide];"
+            f"[1:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={width}:{height},{zp_spk}[spk];"
+            f"[wide][spk]overlay=0:0:enable='{enable_expr}',"
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[v]"
+        )
+        cmd = [
             "ffmpeg",
             "-y",
             "-i",
-            str(plate_path),
-            "-vf",
-            vf,
+            str(wide_plate),
+            "-i",
+            str(speaker_plate),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[v]",
+            "-t",
+            str(duration_sec),
             "-c:v",
             "libx264",
             "-preset",
-            "veryfast",
+            "ultrafast",
             "-crf",
-            "24",
+            "23",
             "-pix_fmt",
             "yuv420p",
             str(out_mp4),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise PermanentStageError(
-            f"ffmpeg clip render failed for {out_mp4.name}: {proc.stderr[-300:]}"
+        ]
+    else:
+        primary_plate = speaker_plate if scene_index % 2 == 1 else wide_plate
+        zp = _build_zoompan_expr(motion_preset, frames, width, height)
+        vf = (
+            f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={width}:{height},{zp},"
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"
         )
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(primary_plate),
+            "-vf",
+            vf,
+            "-t",
+            str(duration_sec),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            str(out_mp4),
+        ]
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        detail = _log_ffmpeg_failure(out_mp4.name, cmd, proc.returncode, proc.stderr, logger)
+        raise PermanentStageError(detail)
 
     actual_dur = probe_audio_duration(out_mp4)
     if actual_dur <= 0.3:
@@ -107,8 +209,8 @@ class VideoClipGenerationStage(PipelineStage):
     name = "Animated Video Clip Generation"
     milestone = "M07"
     description = (
-        "Calls external AI video APIs only when VIDEO_GEN_API_KEY and VIDEO_GEN_API_ENDPOINT "
-        "are configured; otherwise generates smooth ffmpeg Ken Burns motion clips at zero cost."
+        "Generates CPU-fast dynamic camera cuts (alternating wide studio and active-speaker framing "
+        "every 4.5s with smooth zoom/breathing motion) via FFmpeg at zero cost."
     )
     implemented = True
     credential_requirements = (
@@ -148,7 +250,6 @@ class VideoClipGenerationStage(PipelineStage):
             else None
         )
 
-        # Credential gate: never assume paid external video generation is free or available
         has_paid_video = bool(
             os.environ.get("VIDEO_GEN_API_KEY", "").strip()
             and os.environ.get("VIDEO_GEN_API_ENDPOINT", "").strip()
@@ -157,16 +258,15 @@ class VideoClipGenerationStage(PipelineStage):
             logger.log(
                 "WARNING",
                 self.stage_id,
-                "External AI video credentials detected; current release defaults to deterministic ffmpeg Ken Burns clips.",
+                "External AI video credentials detected; current release uses deterministic CPU-fast ffmpeg camera cuts.",
             )
         else:
             logger.log(
                 "INFO",
                 self.stage_id,
-                "External AI video API disabled (no credentials); generating free-tier ffmpeg Ken Burns clips.",
+                "Generating CPU-fast alternating wide/speaker camera motion clips via ffmpeg.",
             )
 
-        # Map exact spoken durations + inter-turn pauses when Stage 06 audio manifest exists
         lf_voice_dur_map: dict[int, float] = {}
         shorts_voice_dur_map: dict[tuple[int, int], float] = {}
         pause_sec = float(voice_manifest.get("inter_turn_pause_seconds", 0.28)) if voice_manifest else 0.0
@@ -201,20 +301,26 @@ class VideoClipGenerationStage(PipelineStage):
         clips_16x9_dir.mkdir(parents=True, exist_ok=True)
         clips_9x16_dir.mkdir(parents=True, exist_ok=True)
 
-        jobs: list[tuple[str, Path, Path, float, str, int, int, dict[str, Any]]] = []
+        jobs: list[tuple[str, Path, Path, Path, float, str, int, int, int, dict[str, Any]]] = []
 
         for sc in storyboard["long_form"]["scenes"]:
             s_num = int(sc["scene_index"])
             dur = lf_voice_dur_map.get(s_num, float(sc["duration_sec"]))
             plate_rel = lf_img_map[s_num]
+            fallback_plate = config.root_dir / plate_rel
+            wide_plate, speaker_plate = _resolve_camera_plates(
+                config, image_manifest, "16x9", str(sc["speaker"]), fallback_plate
+            )
             out_mp4 = clips_16x9_dir / f"scene_{s_num:02d}.mp4"
             jobs.append(
                 (
                     "16x9",
-                    config.root_dir / plate_rel,
+                    wide_plate,
+                    speaker_plate,
                     out_mp4,
                     dur,
                     str(sc["motion_preset"]),
+                    s_num,
                     1920,
                     1080,
                     {
@@ -223,6 +329,8 @@ class VideoClipGenerationStage(PipelineStage):
                         "camera_shot": sc["camera_shot"],
                         "motion_preset": sc["motion_preset"],
                         "source_frame": plate_rel,
+                        "wide_frame": str(wide_plate.relative_to(config.root_dir)),
+                        "speaker_frame": str(speaker_plate.relative_to(config.root_dir)),
                         "clip_file": str(out_mp4.relative_to(config.root_dir)),
                         "target_duration_sec": dur,
                         "caption_highlight": sc.get("caption_highlight", ""),
@@ -237,14 +345,20 @@ class VideoClipGenerationStage(PipelineStage):
                 sc_num = int(sc["scene_index"])
                 dur = shorts_voice_dur_map.get((sh_idx, sc_num), float(sc["duration_sec"]))
                 plate_rel = shorts_img_map[(sh_idx, sc_num)]
+                fallback_plate = config.root_dir / plate_rel
+                wide_plate, speaker_plate = _resolve_camera_plates(
+                    config, image_manifest, "9x16", str(sc["speaker"]), fallback_plate
+                )
                 out_mp4 = clips_9x16_dir / f"short_{sh_idx}_beat_{sc_num:02d}.mp4"
                 jobs.append(
                     (
                         f"short_{sh_idx}",
-                        config.root_dir / plate_rel,
+                        wide_plate,
+                        speaker_plate,
                         out_mp4,
                         dur,
                         str(sc["motion_preset"]),
+                        sc_num,
                         1080,
                         1920,
                         {
@@ -254,6 +368,8 @@ class VideoClipGenerationStage(PipelineStage):
                             "camera_shot": sc["camera_shot"],
                             "motion_preset": sc["motion_preset"],
                             "source_frame": plate_rel,
+                            "wide_frame": str(wide_plate.relative_to(config.root_dir)),
+                            "speaker_frame": str(speaker_plate.relative_to(config.root_dir)),
                             "clip_file": str(out_mp4.relative_to(config.root_dir)),
                             "target_duration_sec": dur,
                             "caption_highlight": sc.get("caption_highlight", ""),
@@ -261,9 +377,21 @@ class VideoClipGenerationStage(PipelineStage):
                     )
                 )
 
-        def _worker(job: tuple[str, Path, Path, float, str, int, int, dict[str, Any]]) -> dict[str, Any]:
-            kind, plate, out_mp4, dur, motion, w, h, meta = job
-            actual = _render_motion_clip(plate, out_mp4, dur, motion, w, h)
+        def _worker(
+            job: tuple[str, Path, Path, Path, float, str, int, int, int, dict[str, Any]],
+        ) -> dict[str, Any]:
+            kind, wide_plate, spk_plate, out_mp4, dur, motion, s_num, w, h, meta = job
+            actual = _render_motion_clip(
+                wide_plate=wide_plate,
+                speaker_plate=spk_plate,
+                out_mp4=out_mp4,
+                duration_sec=dur,
+                motion_preset=motion,
+                scene_index=s_num,
+                width=w,
+                height=h,
+                logger=logger,
+            )
             return {
                 "kind": kind,
                 **meta,
@@ -292,7 +420,8 @@ class VideoClipGenerationStage(PipelineStage):
             "episode_id": ctx.episode_id,
             "episode_date": ctx.episode_date,
             "topic_title": storyboard["topic_title"],
-            "clip_provider": "ffmpeg_ken_burns",
+            "clip_provider": "ffmpeg_dynamic_camera_cuts",
+            "shot_switch_interval_seconds": _SHOT_SWITCH_SECONDS,
             "paid_video_api_used": False,
             "fps": _FPS,
             "timed_to_voice_manifest": voice_manifest is not None,
@@ -322,7 +451,7 @@ class VideoClipGenerationStage(PipelineStage):
         logger.log(
             "INFO",
             self.stage_id,
-            f"Rendered {len(lf_clips)} 16:9 clips and {sum(s['clip_count'] for s in shorts_clips)} 9:16 Shorts clips via ffmpeg.",
+            f"Rendered {len(lf_clips)} 16:9 clips and {sum(s['clip_count'] for s in shorts_clips)} 9:16 Shorts clips with {_SHOT_SWITCH_SECONDS}s alternating framing.",
         )
 
         return StageResult(
@@ -334,6 +463,6 @@ class VideoClipGenerationStage(PipelineStage):
                 "long_form_clip_count": len(lf_clips),
                 "long_form_duration_seconds": manifest["long_form"]["total_duration_seconds"],
                 "shorts_clip_count": sum(s["clip_count"] for s in shorts_clips),
-                "clip_provider": "ffmpeg_ken_burns",
+                "clip_provider": "ffmpeg_dynamic_camera_cuts",
             },
         )
