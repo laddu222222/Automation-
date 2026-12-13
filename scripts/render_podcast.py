@@ -210,6 +210,106 @@ def render_scene_clip(png_path: Path, mp3_path: Path, out_mp4: Path) -> None:
     )
 
 
+def probe_duration_seconds(media_path: Path, fallback: float = 4.0) -> float:
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(media_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        val = float((proc.stdout or "").strip())
+        if val > 0.2:
+            return round(val, 2)
+    except Exception:
+        pass
+    return fallback
+
+
+def build_storyboard_grid_and_preview(
+    frame_entries: list[tuple[Path, float]],
+    work_dir: Path,
+    out_dir: Path,
+) -> tuple[Path, Path]:
+    frames_ready_dir = work_dir / "frames_ready"
+    frames_ready_dir.mkdir(parents=True, exist_ok=True)
+
+    normalized_frames: list[tuple[Path, float]] = []
+    for seq_idx, (src_png, dur_sec) in enumerate(frame_entries, start=1):
+        ready_png = frames_ready_dir / f"frame_{seq_idx:03d}.png"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(src_png),
+                "-vf",
+                "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1",
+                str(ready_png),
+            ],
+            check=True,
+        )
+        normalized_frames.append((ready_png, max(0.5, float(dur_sec))))
+
+    rows = max(3, (len(normalized_frames) + 3) // 4)
+    grid_path = out_dir / "storyboard_grid.png"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(frames_ready_dir / "frame_%03d.png"),
+            "-vf",
+            f"tile=4x{rows}",
+            str(grid_path),
+        ],
+        check=True,
+    )
+
+    frames_txt = work_dir / "frames.txt"
+    lines: list[str] = []
+    for ready_png, dur_sec in normalized_frames:
+        lines.append(f"file 'frames_ready/{ready_png.name}'")
+        lines.append(f"duration {dur_sec:.2f}")
+    lines.append(f"file 'frames_ready/{normalized_frames[-1][0].name}'")
+    frames_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    preview_mp4 = out_dir / "preview_frames.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(frames_txt),
+            "-r",
+            "30",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(preview_mp4),
+        ],
+        check=True,
+    )
+
+    return grid_path, preview_mp4
+
+
 def main() -> int:
     raw_json = os.environ.get("SCENES_JSON", "").strip()
     if not raw_json:
@@ -225,6 +325,7 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     clip_paths: list[Path] = []
+    frame_entries: list[tuple[Path, float]] = []
 
     for idx, scene in enumerate(scenes):
         if not isinstance(scene, dict):
@@ -256,12 +357,23 @@ def main() -> int:
             work_dir=work_dir,
         )
 
+        raw_duration = scene.get("duration")
+        fallback_dur = float(raw_duration) if isinstance(raw_duration, (int, float)) and raw_duration > 0 else 4.0
+        actual_dur = probe_duration_seconds(mp3_path, fallback=fallback_dur)
+        frame_entries.append((png_path, actual_dur))
+
         clip_path = work_dir / f"clip_{idx:03d}.mp4"
         render_scene_clip(png_path, mp3_path, clip_path)
         clip_paths.append(clip_path)
 
     if not clip_paths:
         raise SystemExit("No valid scenes with dialogue text were rendered.")
+
+    grid_path, preview_mp4 = build_storyboard_grid_and_preview(
+        frame_entries=frame_entries,
+        work_dir=work_dir,
+        out_dir=out_dir,
+    )
 
     concat_file = work_dir / "concat.txt"
     concat_file.write_text(
@@ -287,7 +399,10 @@ def main() -> int:
         check=True,
     )
 
-    print(f"Rendered {len(clip_paths)} scenes into {final_mp4}")
+    print(
+        f"Rendered {len(clip_paths)} scenes into {final_mp4}, "
+        f"grid {grid_path}, and preview {preview_mp4}"
+    )
     return 0
 
 
