@@ -41,3 +41,15 @@ jobs:
           CUSTOM_TOPIC: ${{ github.event.inputs.topic_override }}
         run: |
           PYTHONPATH=. python -m pipeline.runner
+
+      - name: Upload Rendered Videos & Thumbnails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: podcast-rendered-assets
+          path: |
+            runs/**/output/
+            runs/**/*.json
+            data/episodes_index.json
+          retention-days: 7
+          if-no-files-found: ignore
