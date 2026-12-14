@@ -279,43 +279,82 @@ async def synthesize_voice(text: str, voice: str, out_mp3: Path) -> None:
     )
 
 
-def render_scene_clip(png_path: Path, mp3_path: Path, out_mp4: Path, dur_sec: float) -> None:
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-loop",
-            "1",
-            "-t",
-            f"{dur_sec:.2f}",
-            "-i",
-            str(png_path),
-            "-i",
-            str(mp3_path),
-            "-r",
-            "30",
-            "-c:v",
-            "libx264",
-            "-tune",
-            "stillimage",
-            "-pix_fmt",
-            "yuv420p",
-            "-af",
-            f"highpass=f=80,acompressor=threshold=-20dB:ratio=2.5:attack=15:release=120:makeup=2dB,apad=whole_dur={dur_sec:.2f}",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-ar",
-            "48000",
-            "-ac",
-            "2",
-            "-t",
-            f"{dur_sec:.2f}",
-            str(out_mp4),
-        ],
-        check=True,
+def render_scene_clip(
+    png_path: Path,
+    audio_path: Path,
+    out_mp4: Path,
+    dur_sec: float,
+    speaker: str = "male_host",
+    scene_index: int = 1,
+    caption_text: str = "",
+    is_last: bool = False,
+) -> None:
+    root_dir = Path(__file__).resolve().parent.parent
+    if str(root_dir) not in sys.path:
+        sys.path.insert(0, str(root_dir))
+    from pipeline.core.lipsync_engine import (
+        render_audio_reactive_scene_clip,
+        resolve_lipsync_backend,
+        try_external_lipsync_api,
     )
+    from pipeline.core.video_engine import generate_body_animation_hf, has_gradio_client
+
+    visual_input = png_path
+    is_vid_in = False
+    use_hf_wan = (
+        os.environ.get("ENABLE_HF_VIDEO", "").strip() == "1"
+        or bool(os.environ.get("HF_TOKEN", "").strip())
+    ) and has_gradio_client()
+
+    wan_tmp = out_mp4.with_name(f"wan_{out_mp4.name}")
+    if use_hf_wan:
+        wan_res = generate_body_animation_hf(png_path, wan_tmp)
+        if wan_res.get("ok") and wan_tmp.is_file():
+            visual_input = wan_tmp
+            is_vid_in = True
+
+    backend = resolve_lipsync_backend("auto")
+    if backend in ("hf_zerogpu", "custom_http", "synclabs"):
+        api_out = out_mp4.with_name(f"api_{out_mp4.name}")
+        if try_external_lipsync_api(backend, visual_input, audio_path, api_out):
+            try:
+                render_audio_reactive_scene_clip(
+                    visual_input=api_out,
+                    audio_path=audio_path,
+                    out_mp4=out_mp4,
+                    duration_sec=dur_sec,
+                    speaker=speaker,
+                    scene_index=scene_index,
+                    caption_text=caption_text,
+                    width=WIDTH,
+                    height=HEIGHT,
+                    fps=30,
+                    is_video_input=True,
+                    fade_out_final=is_last,
+                )
+                api_out.unlink(missing_ok=True)
+                wan_tmp.unlink(missing_ok=True)
+                return
+            except Exception:
+                api_out.unlink(missing_ok=True)
+
+    try:
+        render_audio_reactive_scene_clip(
+            visual_input=visual_input,
+            audio_path=audio_path,
+            out_mp4=out_mp4,
+            duration_sec=dur_sec,
+            speaker=speaker,
+            scene_index=scene_index,
+            caption_text=caption_text,
+            width=WIDTH,
+            height=HEIGHT,
+            fps=30,
+            is_video_input=is_vid_in,
+            fade_out_final=is_last,
+        )
+    finally:
+        wan_tmp.unlink(missing_ok=True)
 
 
 def probe_duration_seconds(media_path: Path, fallback: float = 4.0) -> float:
@@ -427,14 +466,21 @@ def main() -> int:
     if not isinstance(scenes, list) or not scenes:
         raise SystemExit("SCENES_JSON must be a non-empty JSON array.")
 
+    root_dir = Path(__file__).resolve().parent.parent
+    if str(root_dir) not in sys.path:
+        sys.path.insert(0, str(root_dir))
+    from pipeline.core.audio_mixer import print_qc_report, render_master_episode_audio, run_audio_ebur128_qc
+    from pipeline.core.lipsync_engine import resolve_studio_frame_for_scene
+
+    assets_dir = root_dir / "assets" / "characters"
     work_dir = Path("render_work")
     work_dir.mkdir(parents=True, exist_ok=True)
     out_dir = Path("output")
     out_dir.mkdir(parents=True, exist_ok=True)
+    audio_work_dir = work_dir / "audio_master"
+    audio_work_dir.mkdir(parents=True, exist_ok=True)
 
-    clip_paths: list[Path] = []
-    frame_entries: list[tuple[Path, float]] = []
-
+    prepared_scenes: list[dict[str, object]] = []
     for idx, scene in enumerate(scenes):
         if not isinstance(scene, dict):
             continue
@@ -449,7 +495,6 @@ def main() -> int:
             or ""
         ).strip()
         card_text = str(scene.get("subtitleText") or tts_text).strip()
-
         if not tts_text:
             continue
 
@@ -457,25 +502,99 @@ def main() -> int:
         mp3_path = work_dir / f"voice_{idx:03d}.mp3"
         asyncio.run(synthesize_voice(tts_text, voice, mp3_path))
 
-        png_path = render_scene_card(
-            idx=idx,
-            speaker_display=speaker_display,
-            dialogue=card_text or tts_text,
-            image_url=scene.get("imageUrl") if isinstance(scene.get("imageUrl"), str) else None,
-            work_dir=work_dir,
-        )
-
         raw_duration = scene.get("duration")
         fallback_dur = float(raw_duration) if isinstance(raw_duration, (int, float)) and raw_duration > 0 else 4.0
         actual_dur = probe_duration_seconds(mp3_path, fallback=fallback_dur)
-        frame_entries.append((png_path, actual_dur))
 
-        clip_path = work_dir / f"clip_{idx:03d}.mp4"
-        render_scene_clip(png_path, mp3_path, clip_path, dur_sec=actual_dur)
-        clip_paths.append(clip_path)
+        # Lock exact scene voice slice to 48 kHz mono WAV matching actual_dur
+        vo_wav = work_dir / f"voice_{idx:03d}.wav"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(mp3_path),
+                "-af",
+                f"apad=whole_dur={actual_dur:.2f}",
+                "-t",
+                f"{actual_dur:.2f}",
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                str(vo_wav),
+            ],
+            check=True,
+            capture_output=True,
+        )
 
-    if not clip_paths:
+        image_url = scene.get("imageUrl") if isinstance(scene.get("imageUrl"), str) else None
+        if image_url:
+            visual_path = render_scene_card(
+                idx=idx,
+                speaker_display=speaker_display,
+                dialogue=card_text or tts_text,
+                image_url=image_url,
+                work_dir=work_dir,
+            )
+        else:
+            studio_plate = work_dir / f"studio_plate_{idx:03d}.png"
+            visual_path = resolve_studio_frame_for_scene(
+                frame_path=work_dir / f"missing_frame_{idx:03d}.png",
+                speaker=raw_speaker,
+                scene_index=idx + 1,
+                assets_dir=assets_dir,
+                out_plate=studio_plate,
+            )
+            if not visual_path.is_file():
+                visual_path = render_scene_card(
+                    idx=idx,
+                    speaker_display=speaker_display,
+                    dialogue=card_text or tts_text,
+                    image_url=None,
+                    work_dir=work_dir,
+                )
+
+        prepared_scenes.append(
+            {
+                "idx": idx,
+                "speaker": raw_speaker,
+                "caption": card_text or tts_text,
+                "visual_path": visual_path,
+                "vo_wav": vo_wav,
+                "dur": actual_dur,
+            }
+        )
+
+    if not prepared_scenes:
         raise SystemExit("No valid scenes with dialogue text were rendered.")
+
+    clip_paths: list[Path] = []
+    frame_entries: list[tuple[Path, float]] = []
+    vo_list_lines: list[str] = []
+    scene_durs: list[float] = []
+
+    for pos, item in enumerate(prepared_scenes):
+        visual_path = Path(str(item["visual_path"]))
+        vo_wav = Path(str(item["vo_wav"]))
+        dur = float(item["dur"])  # type: ignore[arg-type]
+        clip_path = work_dir / f"clip_{pos:03d}.mp4"
+        render_scene_clip(
+            png_path=visual_path,
+            audio_path=vo_wav,
+            out_mp4=clip_path,
+            dur_sec=dur,
+            speaker=str(item["speaker"]),
+            scene_index=pos + 1,
+            caption_text=str(item["caption"]),
+            is_last=(pos == len(prepared_scenes) - 1),
+        )
+        clip_paths.append(clip_path)
+        frame_entries.append((visual_path, dur))
+        vo_list_lines.append(f"file '{vo_wav.resolve()}'")
+        scene_durs.append(dur)
 
     grid_path, preview_mp4 = build_storyboard_grid_and_preview(
         frame_entries=frame_entries,
@@ -489,7 +608,7 @@ def main() -> int:
         encoding="utf-8",
     )
 
-    raw_mp4 = work_dir / "raw_podcast.mp4"
+    silent_mp4 = work_dir / "silent_podcast.mp4"
     subprocess.run(
         [
             "ffmpeg",
@@ -500,11 +619,41 @@ def main() -> int:
             "0",
             "-i",
             str(concat_file),
-            "-c",
+            "-an",
+            "-c:v",
             "copy",
-            str(raw_mp4),
+            str(silent_mp4),
         ],
         check=True,
+    )
+
+    vo_concat_txt = audio_work_dir / "vo_concat.txt"
+    vo_concat_txt.write_text("\n".join(vo_list_lines) + "\n", encoding="utf-8")
+    voiceover_wav = audio_work_dir / "voiceover.wav"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(vo_concat_txt),
+            "-c",
+            "copy",
+            str(voiceover_wav),
+        ],
+        check=True,
+    )
+
+    total_dur = max(1.0, sum(scene_durs))
+    master_wav = audio_work_dir / "master_audio.wav"
+    stem_info = render_master_episode_audio(
+        audio_dir=audio_work_dir,
+        total_duration=total_dur,
+        output_wav=master_wav,
+        scene_durations=scene_durs,
     )
 
     final_mp4 = out_dir / "podcast.mp4"
@@ -513,11 +662,15 @@ def main() -> int:
             "ffmpeg",
             "-y",
             "-i",
-            str(raw_mp4),
+            str(silent_mp4),
+            "-i",
+            str(master_wav),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
             "-c:v",
             "copy",
-            "-af",
-            "loudnorm=I=-14:TP=-1.5:LRA=11,alimiter=limit=0.871:attack=5:release=50:asc=1:level=disabled",
             "-c:a",
             "aac",
             "-b:a",
@@ -526,6 +679,8 @@ def main() -> int:
             "48000",
             "-ac",
             "2",
+            "-t",
+            f"{total_dur:.2f}",
             "-movflags",
             "+faststart",
             str(final_mp4),
@@ -534,17 +689,13 @@ def main() -> int:
     )
 
     print(
-        f"Rendered {len(clip_paths)} scenes into {final_mp4}, "
+        f"Rendered {len(clip_paths)} animated scenes + 3-stem mastered audio into {final_mp4}, "
         f"grid {grid_path}, and preview {preview_mp4}"
     )
 
     try:
-        root_dir = Path(__file__).resolve().parent.parent
-        if str(root_dir) not in sys.path:
-            sys.path.insert(0, str(root_dir))
-        from pipeline.core.audio_mixer import print_qc_report, run_audio_ebur128_qc
-        report = run_audio_ebur128_qc(final_mp4)
-        print_qc_report(report)
+        report = run_audio_ebur128_qc(final_mp4, expected_duration=total_dur)
+        print_qc_report(report, stem_info=stem_info)
         if not report.get("passed"):
             print("Error: Audio QC did not pass.", file=sys.stderr)
             return 1

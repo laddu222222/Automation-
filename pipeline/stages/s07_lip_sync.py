@@ -11,6 +11,11 @@ from typing import Any
 
 from pipeline.core.config import PipelineConfig
 from pipeline.core.ledger import EpisodeLedger
+from pipeline.core.lipsync_engine import (
+    resolve_lipsync_backend,
+    render_audio_reactive_scene_clip,
+    try_external_lipsync_api,
+)
 from pipeline.core.logger import PipelineLogger
 from pipeline.core.models import EpisodeRunContext, StageResult
 from pipeline.core.retry import PermanentStageError
@@ -161,150 +166,65 @@ def _render_dynamic_scene_with_waveform(
     width: int,
     height: int,
     logger: PipelineLogger | None = None,
-) -> tuple[float, bool]:
-    """Overlay live audio waveform bar + active-speaker pill badge onto Stage 05 dynamic clip."""
+    lipsync_backend: str = "ffmpeg_audio_reactive_animation",
+    scene_index: int = 1,
+) -> tuple[float, bool, str]:
+    """Run external lip-sync API when configured, or render speech-synced audio-reactive animation."""
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
-    is_vertical = height > width
-    wave_w = 520 if is_vertical else 640
-    wave_h = 64
-    box_w = wave_w + 40
-    box_h = wave_h + 20
-    # Bottom safe zone cleanly above subtitles (16:9 MarginV=95, 9:16 MarginV=260)
-    box_y_expr = "ih-494" if is_vertical else "ih-294"
-    wave_y_expr = "H-484" if is_vertical else "H-284"
-
-    is_male = "male" in speaker.lower() or "liam" in speaker.lower()
-    wave_color = "0x38BDF8" if is_male else "0xF59E0B"
-    badge_fallback_color = "#38BDF8@0.92" if is_male else "#F59E0B@0.92"
-
     use_base_clip = base_clip_path.is_file()
-    video_input = str(base_clip_path) if use_base_clip else str(plate_path)
-    has_audio = voice_track_path is not None and voice_track_path.is_file()
-    has_badge = badge_png is not None and badge_png.is_file()
+    visual_input = base_clip_path if use_base_clip else plate_path
 
-    if has_audio:
-        base_chain = (
-            f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,"
-            f"crop={width}:{height},tpad=stop_mode=clone:stop_duration=15,"
-            "eq=brightness='0.012*sin(t*2.4)':eval=frame:contrast=1.05:saturation=1.04,"
-            f"drawbox=x=(iw-{box_w})/2:y={box_y_expr}:w={box_w}:h={box_h}:color=#0F172A@0.74:t=fill"
-        )
-        if not has_badge:
-            base_chain += f",drawbox=x=iw-44:y=36:w=18:h=18:color={badge_fallback_color}:t=fill"
-        base_chain += "[vbg];"
-
-        wave_chain = (
-            f"[1:a]aformat=channel_layouts=mono,"
-            f"showwaves=s={wave_w}x{wave_h}:mode=cline:rate={_FPS}:colors={wave_color},"
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=rgba,colorkey=0x000000:0.08:0.2[wave];"
-        )
-
-        if has_badge:
-            overlay_chain = (
-                f"[vbg][wave]overlay=(W-w)/2:{wave_y_expr}:shortest=1[vwave];"
-                "[vwave][2:v]overlay=W-w-44:40,"
-                "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[vout]"
-            )
-            cmd = [
-                "ffmpeg",
-                "-y",
-                *([] if use_base_clip else ["-loop", "1"]),
-                "-i",
-                video_input,
-                "-i",
-                str(voice_track_path),
-                "-i",
-                str(badge_png),
-                "-filter_complex",
-                base_chain + wave_chain + overlay_chain,
-                "-map",
-                "[vout]",
-                "-t",
-                str(duration_sec),
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "23",
-                "-pix_fmt",
-                "yuv420p",
-                str(out_mp4),
-            ]
-        else:
-            overlay_chain = (
-                f"[vbg][wave]overlay=(W-w)/2:{wave_y_expr}:shortest=1,"
-                "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[vout]"
-            )
-            cmd = [
-                "ffmpeg",
-                "-y",
-                *([] if use_base_clip else ["-loop", "1"]),
-                "-i",
-                video_input,
-                "-i",
-                str(voice_track_path),
-                "-filter_complex",
-                base_chain + wave_chain + overlay_chain,
-                "-map",
-                "[vout]",
-                "-t",
-                str(duration_sec),
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "23",
-                "-pix_fmt",
-                "yuv420p",
-                str(out_mp4),
-            ]
-    else:
-        # No audio file available: keep simple single -vf filtergraph (never mixed with -filter_complex)
-        vf = (
-            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-            f"crop={width}:{height},"
-            "eq=brightness='0.012*sin(t*2.4)':eval=frame:contrast=1.05:saturation=1.04,"
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"
-        )
-        cmd = [
-            "ffmpeg",
-            "-y",
-            *([] if use_base_clip else ["-loop", "1"]),
-            "-i",
-            video_input,
-            "-t",
-            str(duration_sec),
-            "-vf",
-            vf,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "23",
-            "-pix_fmt",
-            "yuv420p",
-            str(out_mp4),
-        ]
-
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        detail = _log_ffmpeg_failure(
-            f"waveform/badge render for {out_mp4.name}",
-            cmd,
-            proc.returncode,
-            proc.stderr,
-            logger,
-        )
-        if base_clip_path.is_file():
-            if logger is not None:
-                logger.log(
-                    "WARNING",
-                    "07_lip_sync",
-                    f"Falling back to muxing {base_clip_path.name} with Stage 06 audio for {out_mp4.name}.",
+    # 1. Try external / ZeroGPU Lip-Sync API if configured (hf_zerogpu LivePortrait/SadTalker, Sync Labs, Wav2Lip HTTP)
+    if (
+        lipsync_backend in ("hf_zerogpu", "custom_http", "synclabs")
+        and voice_track_path is not None
+        and voice_track_path.is_file()
+    ):
+        api_out = out_mp4.with_name(f"api_{out_mp4.name}")
+        if try_external_lipsync_api(lipsync_backend, visual_input, voice_track_path, api_out):
+            try:
+                res = render_audio_reactive_scene_clip(
+                    visual_input=api_out,
+                    audio_path=voice_track_path,
+                    out_mp4=out_mp4,
+                    duration_sec=duration_sec,
+                    speaker=speaker,
+                    scene_index=scene_index,
+                    width=width,
+                    height=height,
+                    fps=_FPS,
+                    badge_png=badge_png,
+                    is_video_input=True,
                 )
+                api_out.unlink(missing_ok=True)
+                return float(res["duration_sec"]), False, f"external_{lipsync_backend}"
+            except Exception:
+                api_out.unlink(missing_ok=True)
+
+    # 2. Deterministic CPU speech-synced animation + waveform + active speaker HUD
+    try:
+        res = render_audio_reactive_scene_clip(
+            visual_input=visual_input,
+            audio_path=voice_track_path,
+            out_mp4=out_mp4,
+            duration_sec=duration_sec,
+            speaker=speaker,
+            scene_index=scene_index,
+            width=width,
+            height=height,
+            fps=_FPS,
+            badge_png=badge_png,
+            is_video_input=use_base_clip,
+        )
+        return float(res["duration_sec"]), False, "ffmpeg_audio_reactive_animation"
+    except Exception as exc:
+        if logger is not None:
+            logger.log(
+                "WARNING",
+                "07_lip_sync",
+                f"Audio-reactive animation failed for {out_mp4.name} ({exc}); falling back to direct mux.",
+            )
+        if base_clip_path.is_file():
             _mux_fallback_clip(
                 base_clip_path=base_clip_path,
                 voice_track_path=voice_track_path,
@@ -313,10 +233,8 @@ def _render_dynamic_scene_with_waveform(
                 height=height,
                 logger=logger,
             )
-            return round(duration_sec, 3), True
-        raise PermanentStageError(detail)
-
-    return round(duration_sec, 3), False
+            return round(duration_sec, 3), True, "fallback_mux"
+        raise PermanentStageError(f"Animation render failed for {out_mp4.name}: {exc}")
 
 
 class LipSyncStage(PipelineStage):
@@ -398,10 +316,11 @@ class LipSyncStage(PipelineStage):
         anim_clips_16x9_dir.mkdir(parents=True, exist_ok=True)
         anim_clips_9x16_dir.mkdir(parents=True, exist_ok=True)
 
+        active_backend = resolve_lipsync_backend(config.lip_sync_provider)
         logger.log(
             "INFO",
             self.stage_id,
-            "Rendering live showwaves audio bars and active-speaker badges onto Stage 05 dynamic clips.",
+            f"Stage 07 animation/lip-sync backend resolved to '{active_backend}'. Rendering speech-synced visuals.",
         )
 
         jobs: list[
@@ -490,7 +409,7 @@ class LipSyncStage(PipelineStage):
         ) -> dict[str, Any]:
             kind, plate, base_clip, voice_track, badge_png, dur, speaker, w, h, meta = job
             out_mp4 = config.root_dir / str(meta["clip_file"])
-            _, used_fallback = _render_dynamic_scene_with_waveform(
+            _, used_fallback, mode_used = _render_dynamic_scene_with_waveform(
                 plate_path=plate,
                 base_clip_path=base_clip,
                 voice_track_path=voice_track,
@@ -501,10 +420,13 @@ class LipSyncStage(PipelineStage):
                 width=w,
                 height=h,
                 logger=logger,
+                lipsync_backend=active_backend,
+                scene_index=int(meta.get("scene_index", 1)),
             )
             return {
                 "kind": kind,
                 **meta,
+                "animation_mode": mode_used,
                 "fallback_mux_used": used_fallback,
                 "bytes": out_mp4.stat().st_size,
             }
@@ -527,13 +449,16 @@ class LipSyncStage(PipelineStage):
             )
 
         fallback_count = sum(1 for r in rendered if r.get("fallback_mux_used"))
+        external_api_used = any(
+            str(r.get("animation_mode", "")).startswith("external_") for r in rendered
+        )
         manifest: dict[str, Any] = {
             "episode_id": ctx.episode_id,
             "episode_date": ctx.episode_date,
             "topic_title": clips_manifest["topic_title"],
-            "lip_sync_provider": "ffmpeg_showwaves_speaker_badge_overlay",
-            "mode": "free_cpu_dynamic_podcast_edit",
-            "paid_lipsync_api_used": False,
+            "lip_sync_provider": active_backend,
+            "mode": "external_lipsync_api" if external_api_used else "audio_reactive_studio_animation",
+            "paid_lipsync_api_used": external_api_used,
             "fallback_mux_count": fallback_count,
             "long_form": {
                 "resolution": "1920x1080",
@@ -553,7 +478,7 @@ class LipSyncStage(PipelineStage):
                 "episode_id": ctx.episode_id,
                 "episode_date": ctx.episode_date,
                 "title": clips_manifest["topic_title"],
-                "lip_sync_mode": "free_cpu_dynamic_podcast_edit",
+                "lip_sync_mode": manifest["mode"],
                 "status": "lipsync_and_animation_completed",
             }
         )
@@ -561,7 +486,7 @@ class LipSyncStage(PipelineStage):
         logger.log(
             "INFO",
             self.stage_id,
-            f"Rendered {len(lf_anim_clips)} dynamic long-form and {sum(s['clip_count'] for s in shorts_anim_clips)} Shorts clips (fallback mux count={fallback_count}).",
+            f"Rendered {len(lf_anim_clips)} animated long-form and {sum(s['clip_count'] for s in shorts_anim_clips)} Shorts clips (mode={manifest['mode']}, fallback={fallback_count}).",
         )
 
         return StageResult(
@@ -570,8 +495,8 @@ class LipSyncStage(PipelineStage):
             status="completed",
             outputs={
                 "lipsync_manifest_file": str(manifest_path.relative_to(config.root_dir)),
-                "mode": "free_cpu_dynamic_podcast_edit",
-                "paid_lipsync_api_used": False,
+                "mode": manifest["mode"],
+                "paid_lipsync_api_used": external_api_used,
                 "fallback_mux_count": fallback_count,
             },
         )

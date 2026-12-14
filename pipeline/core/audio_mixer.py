@@ -281,16 +281,20 @@ def render_master_episode_audio(
     total_duration: float,
     output_wav: Path,
     tmp_dir: Path | None = None,
+    scene_durations: list[float] | None = None,
 ) -> dict[str, Any]:
     """Execute the full 3-stem master mix and output a pristine 48 kHz stereo WAV."""
     work_dir = tmp_dir or (audio_dir / "master_work")
     work_dir.mkdir(parents=True, exist_ok=True)
     output_wav.parent.mkdir(parents=True, exist_ok=True)
 
-    # Look for SFX zips
-    find_and_extract_sfx_archives(
-        [audio_dir, audio_dir.parent, Path.cwd(), Path.cwd() / "audio", Path.cwd() / "assets"],
-        work_dir / "extracted_sfx",
+    # Auto-populate real ambient BGM & scene-synced SFX if missing or silent (-91 dB placeholders)
+    from pipeline.core.audio_designer import ensure_episode_audio_stems
+
+    stem_gen_info = ensure_episode_audio_stems(
+        audio_dir=audio_dir,
+        total_duration=total_duration,
+        scene_durations=scene_durations,
     )
 
     vo_src = audio_dir / "voiceover.wav"
@@ -363,6 +367,7 @@ def render_master_episode_audio(
         "sfx_applied_gain_db": round(sfx_gain_db, 2),
         "bgm_base_level_db": -24.0,
         "bgm_outro_swell_db": -14.0,
+        **stem_gen_info,
     }
 
 

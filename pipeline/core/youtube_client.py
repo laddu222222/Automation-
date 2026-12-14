@@ -322,8 +322,17 @@ def publish_approved_video(
     description: str,
     tags: list[str],
     category_id: str = "22",
+    publish_at: str | None = None,
 ) -> dict[str, Any]:
     url = f"{YOUTUBE_API_BASE}/videos?part=snippet,status"
+    status_dict: dict[str, Any] = {
+        "privacyStatus": "public",
+        "selfDeclaredMadeForKids": False,
+    }
+    if publish_at:
+        status_dict["publishAt"] = publish_at
+        status_dict["privacyStatus"] = "private"
+
     payload = json.dumps(
         {
             "id": video_id,
@@ -333,10 +342,7 @@ def publish_approved_video(
                 "tags": [str(t).strip()[:30] for t in tags if str(t).strip()][:30],
                 "categoryId": category_id,
             },
-            "status": {
-                "privacyStatus": "public",
-                "selfDeclaredMadeForKids": False,
-            },
+            "status": status_dict,
         }
     ).encode("utf-8")
     resp = _request_json(
@@ -355,3 +361,33 @@ def publish_approved_video(
         "privacy_status": new_status,
         "watch_url": f"https://www.youtube.com/watch?v={video_id}",
     }
+
+
+def fetch_video_statistics(access_token: str, video_ids: list[str]) -> dict[str, dict[str, Any]]:
+    clean_ids = [vid.strip() for vid in video_ids if vid.strip()]
+    if not clean_ids:
+        return {}
+    joined = urllib.parse.quote(",".join(clean_ids))
+    url = f"{YOUTUBE_API_BASE}/videos?part=statistics,snippet,status&id={joined}"
+    data = _request_json(
+        url,
+        method="GET",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+    result: dict[str, dict[str, Any]] = {}
+    for item in data.get("items") or []:
+        vid = str(item.get("id") or "")
+        if not vid:
+            continue
+        stats = item.get("statistics") or {}
+        sn = item.get("snippet") or {}
+        st = item.get("status") or {}
+        result[vid] = {
+            "video_id": vid,
+            "title": str(sn.get("title") or ""),
+            "view_count": int(stats.get("viewCount") or 0),
+            "like_count": int(stats.get("likeCount") or 0),
+            "comment_count": int(stats.get("commentCount") or 0),
+            "privacy_status": str(st.get("privacyStatus") or "unknown"),
+        }
+    return result

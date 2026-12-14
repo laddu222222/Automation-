@@ -7,10 +7,23 @@
   },
   "defaults": {
     "ttsProvider": "edge-tts",
-    "videoRenderer": "ffmpeg",
-    "lipSyncProvider": "none",
+    "videoRenderer": "wan2_1_zerogpu",
+    "lipSyncProvider": "liveportrait_sadtalker",
     "youtubeDefaultPrivacy": "private",
     "requireManualApprovalBeforePublic": true,
+    "animation": {
+      "videoSpaces": ["Wan-AI/Wan2.1", "multimodalart/Wan2-1-fast"],
+      "lipSyncSpaces": ["fffiloni/LivePortrait", "vinthony/SadTalker"],
+      "audioReactiveWaveform": true,
+      "speechEnvelopePulse": true,
+      "kenBurnsMotion": true,
+      "fallbackRenderer": "ffmpeg_audio_reactive_animation"
+    },
+    "audioDesign": {
+      "autoSynthesizeMissingStems": true,
+      "bgmStyle": "dark_psychology_ambient",
+      "sfxSceneTransitions": true
+    },
     "audioMastering": {
       "sampleRate": 48000,
       "targetIntegratedLufs": -14.0,

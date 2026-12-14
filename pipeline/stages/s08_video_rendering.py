@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from pipeline.core.audio_mixer import ensure_stem_48k, render_master_episode_audio
 from pipeline.core.config import PipelineConfig
 from pipeline.core.ledger import EpisodeLedger
 from pipeline.core.logger import PipelineLogger
@@ -362,11 +363,27 @@ class VideoRenderingStage(PipelineStage):
             config.root_dir / str(c["clip_file"])
             for c in lipsync_manifest["long_form"]["clips"]
         ]
-        lf_audio = config.root_dir / str(voice_manifest["long_form"]["audio_file"])
+        lf_scene_durs = [
+            float(c.get("actual_duration_sec", 5.0))
+            for c in lipsync_manifest["long_form"]["clips"]
+        ]
+        lf_total_dur = max(1.0, sum(lf_scene_durs))
+        lf_voice_raw = config.root_dir / str(voice_manifest["long_form"]["audio_file"])
+        lf_mix_dir = tmp_dir / "audio_master_long_form"
+        lf_mix_dir.mkdir(parents=True, exist_ok=True)
+        ensure_stem_48k(lf_voice_raw, lf_mix_dir / "voiceover.wav", channels=1, fallback_duration=lf_total_dur)
+        lf_master_wav = lf_mix_dir / "master_audio.wav"
+        lf_audio_info = render_master_episode_audio(
+            audio_dir=lf_mix_dir,
+            total_duration=lf_total_dur,
+            output_wav=lf_master_wav,
+            scene_durations=lf_scene_durs,
+        )
+
         lf_mp4 = out_dir / "podcast_episode.mp4"
         lf_meta = _stitch_and_render(
             clip_paths=lf_clips,
-            audio_path=lf_audio,
+            audio_path=lf_master_wav,
             ass_path=lf_ass,
             output_mp4=lf_mp4,
             tmp_dir=tmp_dir,
@@ -393,11 +410,24 @@ class VideoRenderingStage(PipelineStage):
                 sb_scenes=s_sb["scenes"],
             )
             s_clip_paths = [config.root_dir / str(c["clip_file"]) for c in sh_clips["clips"]]
-            s_audio = config.root_dir / str(s_voice["audio_file"])
+            s_scene_durs = [float(c.get("actual_duration_sec", 4.0)) for c in sh_clips["clips"]]
+            s_total_dur = max(1.0, sum(s_scene_durs))
+            s_voice_raw = config.root_dir / str(s_voice["audio_file"])
+            s_mix_dir = tmp_dir / f"audio_master_short_{s_idx}"
+            s_mix_dir.mkdir(parents=True, exist_ok=True)
+            ensure_stem_48k(s_voice_raw, s_mix_dir / "voiceover.wav", channels=1, fallback_duration=s_total_dur)
+            s_master_wav = s_mix_dir / "master_audio.wav"
+            render_master_episode_audio(
+                audio_dir=s_mix_dir,
+                total_duration=s_total_dur,
+                output_wav=s_master_wav,
+                scene_durations=s_scene_durs,
+            )
+
             s_mp4 = out_dir / f"short_{s_idx}.mp4"
             s_meta = _stitch_and_render(
                 clip_paths=s_clip_paths,
-                audio_path=s_audio,
+                audio_path=s_master_wav,
                 ass_path=s_ass,
                 output_mp4=s_mp4,
                 tmp_dir=tmp_dir,
@@ -417,7 +447,8 @@ class VideoRenderingStage(PipelineStage):
             "episode_id": ctx.episode_id,
             "episode_date": ctx.episode_date,
             "topic_title": script_data["topic_title"],
-            "renderer": "ffmpeg_libx264_libass_non_overlapping_subs",
+            "renderer": "ffmpeg_libx264_libass_3stem_mastered",
+            "audio_mastering": lf_audio_info,
             "long_form": {
                 "title": script_data["long_form"]["seo"]["title"],
                 "video_file": str(lf_mp4.relative_to(config.root_dir)),

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "episodes": [
     {
       "episode_id": "ep-2026-12-12",
@@ -21,21 +21,37 @@
       "lip_sync_mode": "passthrough_speaker_framed",
       "rendered_duration_seconds": 508.792,
       "rendered_size_mb": 48.59,
-      "thumbnail_file": "runs/ep-2026-12-12/output/thumbnail.jpg"
+      "thumbnail_file": "runs/ep-2026-12-12/output/thumbnail.jpg",
+      "schemaVersion": 2,
+      "approval_history": [],
+      "rejection_count": 0,
+      "estimated_cost_usd": 0.0
     },
     {
       "episode_id": "ep-2026-12-14",
       "episode_date": "2026-12-14",
-      "title": "The Invisible Trap of Manufactured Urgency",
-      "topic_hash": "8c02e671086506ed",
-      "status": "topic_selected",
-      "updated_at": "2026-12-14T11:52:46.170465+00:00",
-      "created_at": "2026-12-14T11:52:46.170465+00:00"
+      "title": "Silence is a Superpower: The Psychology of Non-Reaction",
+      "topic_hash": "da4b1189931abefd",
+      "status": "storyboard_created",
+      "updated_at": "2026-12-14T15:00:16.242030+00:00",
+      "created_at": "2026-12-14T11:52:46.170465+00:00",
+      "schemaVersion": 2,
+      "approval_history": [],
+      "rejection_count": 0,
+      "estimated_cost_usd": 0.0,
+      "storyboard_scenes": 28
     }
   ],
   "uploadedVideoIds": [],
   "usedTopicHashes": [
     "8c02e671086506ed",
-    "bb8a25b6f234e5be"
-  ]
+    "bb8a25b6f234e5be",
+    "da4b1189931abefd"
+  ],
+  "analyticsSummary": {
+    "lastSyncedAt": null,
+    "topPerformingTopics": []
+  },
+  "approvalQueueCount": 0,
+  "migratedAt": "2026-12-14T15:00:16.241992+00:00"
 }

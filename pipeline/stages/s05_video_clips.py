@@ -17,6 +17,7 @@ from pipeline.core.models import CredentialRequirement, EpisodeRunContext, Stage
 from pipeline.core.retry import PermanentStageError
 from pipeline.core.state import CheckpointStateStore
 from pipeline.core.tts_client import probe_audio_duration
+from pipeline.core.video_engine import generate_body_animation_hf, has_gradio_client
 from pipeline.stages.base import PipelineStage
 
 _FPS = 24
@@ -215,10 +216,16 @@ class VideoClipGenerationStage(PipelineStage):
     implemented = True
     credential_requirements = (
         CredentialRequirement(
+            env_var="HF_TOKEN",
+            required=False,
+            paid_api=False,
+            description="HuggingFace token for ZeroGPU Wan 2.1 video generation and LivePortrait/SadTalker lip-sync (free tier).",
+        ),
+        CredentialRequirement(
             env_var="VIDEO_GEN_API_KEY",
             required=False,
             paid_api=True,
-            description="Paid external AI video API key (disabled unless explicitly configured; ffmpeg fallback active).",
+            description="Optional paid external AI video API key (disabled unless explicitly configured; Wan 2.1 ZeroGPU + FFmpeg fallback active).",
         ),
     )
 
@@ -250,16 +257,35 @@ class VideoClipGenerationStage(PipelineStage):
             else None
         )
 
-        has_paid_video = bool(
-            os.environ.get("VIDEO_GEN_API_KEY", "").strip()
-            and os.environ.get("VIDEO_GEN_API_ENDPOINT", "").strip()
-        )
-        if has_paid_video:
+        hf_token = os.environ.get("HF_TOKEN", "").strip()
+        enable_hf = (
+            os.environ.get("ENABLE_HF_VIDEO", "").strip() == "1"
+            or (bool(hf_token) and config.video_renderer in ("wan2_1_zerogpu", "hf_zerogpu", "auto"))
+        ) and has_gradio_client()
+
+        hf_cache_dir = run_dir / "clips" / "hf_wan_cache"
+        hf_base_videos: dict[str, Path] = {}
+
+        if enable_hf:
             logger.log(
-                "WARNING",
+                "INFO",
                 self.stage_id,
-                "External AI video credentials detected; current release uses deterministic CPU-fast ffmpeg camera cuts.",
+                "Wan 2.1 ZeroGPU video engine active; generating base character animations with FFmpeg fallback.",
             )
+            hf_cache_dir.mkdir(parents=True, exist_ok=True)
+            plates_16x9 = image_manifest.get("plates_16x9") or {}
+            for plate_key in ("two_shot_wide", "male_host_closeup", "female_guest_closeup"):
+                rel = (plates_16x9.get(plate_key) or {}).get("file")
+                if not rel:
+                    continue
+                plate_path = config.root_dir / str(rel)
+                cached_vid = hf_cache_dir / f"{plate_key}.mp4"
+                if cached_vid.is_file() and cached_vid.stat().st_size > 4096:
+                    hf_base_videos[str(plate_path.resolve())] = cached_vid
+                    continue
+                res = generate_body_animation_hf(plate_path, cached_vid, hf_token=hf_token or None)
+                if res.get("ok") and cached_vid.is_file():
+                    hf_base_videos[str(plate_path.resolve())] = cached_vid
         else:
             logger.log(
                 "INFO",
@@ -381,20 +407,55 @@ class VideoClipGenerationStage(PipelineStage):
             job: tuple[str, Path, Path, Path, float, str, int, int, int, dict[str, Any]],
         ) -> dict[str, Any]:
             kind, wide_plate, spk_plate, out_mp4, dur, motion, s_num, w, h, meta = job
-            actual = _render_motion_clip(
-                wide_plate=wide_plate,
-                speaker_plate=spk_plate,
-                out_mp4=out_mp4,
-                duration_sec=dur,
-                motion_preset=motion,
-                scene_index=s_num,
-                width=w,
-                height=h,
-                logger=logger,
-            )
+            hf_spk = hf_base_videos.get(str(spk_plate.resolve()))
+            hf_wide = hf_base_videos.get(str(wide_plate.resolve()))
+            if hf_spk is not None and hf_spk.is_file():
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-stream_loop",
+                        "-1",
+                        "-i",
+                        str(hf_spk),
+                        "-t",
+                        f"{dur:.3f}",
+                        "-vf",
+                        f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},setsar=1,format=yuv420p",
+                        "-r",
+                        str(_FPS),
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "veryfast",
+                        "-crf",
+                        "22",
+                        "-pix_fmt",
+                        "yuv420p",
+                        str(out_mp4),
+                    ],
+                    capture_output=True,
+                    check=True,
+                )
+                actual = round(dur, 3)
+                used_wan = True
+            else:
+                actual = _render_motion_clip(
+                    wide_plate=wide_plate,
+                    speaker_plate=spk_plate,
+                    out_mp4=out_mp4,
+                    duration_sec=dur,
+                    motion_preset=motion,
+                    scene_index=s_num,
+                    width=w,
+                    height=h,
+                    logger=logger,
+                )
+                used_wan = False
             return {
                 "kind": kind,
                 **meta,
+                "wan2_1_used": used_wan,
                 "actual_duration_sec": actual,
                 "bytes": out_mp4.stat().st_size,
             }
@@ -416,11 +477,14 @@ class VideoClipGenerationStage(PipelineStage):
                 }
             )
 
+        wan_count = sum(1 for r in rendered if r.get("wan2_1_used"))
+        clip_provider = "wan2_1_zerogpu_plus_ffmpeg" if wan_count > 0 else "ffmpeg_dynamic_camera_cuts"
         manifest = {
             "episode_id": ctx.episode_id,
             "episode_date": ctx.episode_date,
             "topic_title": storyboard["topic_title"],
-            "clip_provider": "ffmpeg_dynamic_camera_cuts",
+            "clip_provider": clip_provider,
+            "wan2_1_clips_count": wan_count,
             "shot_switch_interval_seconds": _SHOT_SWITCH_SECONDS,
             "paid_video_api_used": False,
             "fps": _FPS,
@@ -451,7 +515,7 @@ class VideoClipGenerationStage(PipelineStage):
         logger.log(
             "INFO",
             self.stage_id,
-            f"Rendered {len(lf_clips)} 16:9 clips and {sum(s['clip_count'] for s in shorts_clips)} 9:16 Shorts clips with {_SHOT_SWITCH_SECONDS}s alternating framing.",
+            f"Rendered {len(lf_clips)} 16:9 clips and {sum(s['clip_count'] for s in shorts_clips)} 9:16 Shorts clips (provider={clip_provider}).",
         )
 
         return StageResult(
@@ -463,6 +527,7 @@ class VideoClipGenerationStage(PipelineStage):
                 "long_form_clip_count": len(lf_clips),
                 "long_form_duration_seconds": manifest["long_form"]["total_duration_seconds"],
                 "shorts_clip_count": sum(s["clip_count"] for s in shorts_clips),
-                "clip_provider": "ffmpeg_dynamic_camera_cuts",
+                "clip_provider": clip_provider,
+                "wan2_1_clips_count": wan_count,
             },
         )

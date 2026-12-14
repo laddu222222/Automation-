@@ -95,5 +95,6 @@ def inspect_environment_capabilities(config: PipelineConfig) -> dict[str, Any]:
             "YOUTUBE_REFRESH_TOKEN": bool(os.environ.get("YOUTUBE_REFRESH_TOKEN", "").strip()),
             "VIDEO_GEN_API_KEY": bool(os.environ.get("VIDEO_GEN_API_KEY", "").strip()),
             "LIPSYNC_API_KEY": bool(os.environ.get("LIPSYNC_API_KEY", "").strip()),
+            "HF_TOKEN": bool(os.environ.get("HF_TOKEN", "").strip()),
         },
     }
