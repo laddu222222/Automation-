@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from pipeline.core.audio_mixer import print_qc_report, run_audio_ebur128_qc
 from pipeline.core.config import PipelineConfig
 from pipeline.core.ledger import EpisodeLedger
 from pipeline.core.logger import PipelineLogger
@@ -173,6 +174,30 @@ class QualityValidationStage(PipelineStage):
                     }
                 )
 
+        # 6. Audio Master & EBU R128 Quality Check (Zero clipping, -1.0 dBTP limit, sync check)
+        audio_qc_failures: list[str] = []
+        if render_rel and (config.root_dir / str(render_rel)).is_file():
+            render_manifest = json.loads((config.root_dir / str(render_rel)).read_text(encoding="utf-8"))
+            lf_vid = config.root_dir / str(render_manifest["long_form"]["video_file"])
+            if lf_vid.is_file():
+                qc_res = run_audio_ebur128_qc(lf_vid)
+                print_qc_report(qc_res)
+                checks.append(
+                    {
+                        "check": "audio_ebur128_master_compliance",
+                        "passed": qc_res["passed"],
+                        "detail": (
+                            f"Integrated Loudness {qc_res['integrated_lufs']:.1f} LUFS, "
+                            f"True Peak {qc_res['true_peak_db']:.2f} dBTP (limit -1.0 dBTP), "
+                            f"Sync Diff {qc_res['sync_diff_seconds']:.2f}s."
+                        ),
+                    }
+                )
+                if not qc_res["passed"]:
+                    for r in qc_res["failure_reasons"]:
+                        warnings.append(f"Audio QC failure: {r}")
+                        audio_qc_failures.append(r)
+
         all_passed = all(c["passed"] for c in checks)
         qa_report = {
             "episode_id": ctx.episode_id,
@@ -194,6 +219,11 @@ class QualityValidationStage(PipelineStage):
                 "status": "qa_validated",
             }
         )
+
+        if audio_qc_failures:
+            raise PermanentStageError(
+                f"Audio EBU R128 QC failed for {ctx.episode_id}: {'; '.join(audio_qc_failures)}"
+            )
 
         logger.log(
             "INFO",

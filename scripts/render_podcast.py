@@ -279,13 +279,15 @@ async def synthesize_voice(text: str, voice: str, out_mp3: Path) -> None:
     )
 
 
-def render_scene_clip(png_path: Path, mp3_path: Path, out_mp4: Path) -> None:
+def render_scene_clip(png_path: Path, mp3_path: Path, out_mp4: Path, dur_sec: float) -> None:
     subprocess.run(
         [
             "ffmpeg",
             "-y",
             "-loop",
             "1",
+            "-t",
+            f"{dur_sec:.2f}",
             "-i",
             str(png_path),
             "-i",
@@ -298,15 +300,18 @@ def render_scene_clip(png_path: Path, mp3_path: Path, out_mp4: Path) -> None:
             "stillimage",
             "-pix_fmt",
             "yuv420p",
+            "-af",
+            f"highpass=f=80,acompressor=threshold=-20dB:ratio=2.5:attack=15:release=120:makeup=2dB,apad=whole_dur={dur_sec:.2f}",
             "-c:a",
             "aac",
             "-b:a",
             "192k",
             "-ar",
-            "44100",
+            "48000",
             "-ac",
             "2",
-            "-shortest",
+            "-t",
+            f"{dur_sec:.2f}",
             str(out_mp4),
         ],
         check=True,
@@ -466,7 +471,7 @@ def main() -> int:
         frame_entries.append((png_path, actual_dur))
 
         clip_path = work_dir / f"clip_{idx:03d}.mp4"
-        render_scene_clip(png_path, mp3_path, clip_path)
+        render_scene_clip(png_path, mp3_path, clip_path, dur_sec=actual_dur)
         clip_paths.append(clip_path)
 
     if not clip_paths:
@@ -484,7 +489,7 @@ def main() -> int:
         encoding="utf-8",
     )
 
-    final_mp4 = out_dir / "podcast.mp4"
+    raw_mp4 = work_dir / "raw_podcast.mp4"
     subprocess.run(
         [
             "ffmpeg",
@@ -497,6 +502,32 @@ def main() -> int:
             str(concat_file),
             "-c",
             "copy",
+            str(raw_mp4),
+        ],
+        check=True,
+    )
+
+    final_mp4 = out_dir / "podcast.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(raw_mp4),
+            "-c:v",
+            "copy",
+            "-af",
+            "loudnorm=I=-14:TP=-1.5:LRA=11,alimiter=limit=0.871:attack=5:release=50:asc=1:level=disabled",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
             str(final_mp4),
         ],
         check=True,
@@ -506,6 +537,21 @@ def main() -> int:
         f"Rendered {len(clip_paths)} scenes into {final_mp4}, "
         f"grid {grid_path}, and preview {preview_mp4}"
     )
+
+    try:
+        root_dir = Path(__file__).resolve().parent.parent
+        if str(root_dir) not in sys.path:
+            sys.path.insert(0, str(root_dir))
+        from pipeline.core.audio_mixer import print_qc_report, run_audio_ebur128_qc
+        report = run_audio_ebur128_qc(final_mp4)
+        print_qc_report(report)
+        if not report.get("passed"):
+            print("Error: Audio QC did not pass.", file=sys.stderr)
+            return 1
+    except Exception as e:
+        print(f"Audio QC check error: {e}", file=sys.stderr)
+        return 1
+
     return 0
 
 

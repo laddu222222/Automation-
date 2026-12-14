@@ -44,6 +44,14 @@ jobs:
         run: |
           PYTHONPATH=. python -m pipeline.runner
 
+      - name: Master Audio & EBU R128 QC Verification
+        run: |
+          shopt -s globstar nullglob
+          for vid in runs/**/output/*.mp4; do
+            echo "Running automated EBU R128 audio QC on $vid..."
+            python3 scripts/mix_audio.py "$vid" --check-only
+          done
+
       - name: Upload Rendered Videos & Thumbnails
         if: always()
         uses: actions/upload-artifact@v4

@@ -10,7 +10,19 @@
     "videoRenderer": "ffmpeg",
     "lipSyncProvider": "none",
     "youtubeDefaultPrivacy": "private",
-    "requireManualApprovalBeforePublic": true
+    "requireManualApprovalBeforePublic": true,
+    "audioMastering": {
+      "sampleRate": 48000,
+      "targetIntegratedLufs": -14.0,
+      "truePeakLimitDb": -1.0,
+      "lraTarget": 11.0,
+      "voHighpassHz": 80,
+      "sfxHighpassHz": 60,
+      "sfxTargetPeakDbFs": -9.0,
+      "bgmBaseLevelDb": -24.0,
+      "bgmOutroSwellDb": -14.0,
+      "sidechainDucking": true
+    }
   },
   "characters": {
     "maleHost": {

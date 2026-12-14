@@ -35,6 +35,9 @@ jobs:
           SCENES_JSON: ${{ github.event.inputs.scenes_json }}
         run: python scripts/render_podcast.py
 
+      - name: Master Audio & EBU R128 QC Verification
+        run: python scripts/mix_audio.py output/podcast.mp4 --check-only
+
       - name: Upload Watermark-Free Podcast & Preview Artifacts
         uses: actions/upload-artifact@v4
         with:

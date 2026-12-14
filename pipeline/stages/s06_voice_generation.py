@@ -262,7 +262,7 @@ class VoiceGenerationStage(PipelineStage):
             "topic_title": script_data["topic_title"],
             "tts_backend": backend,
             "tts_model_or_engine": engine_label,
-            "mastering": "loudnorm I=-16 TP=-1.5 LRA=11 · 44.1kHz Stereo 192kbps MP3",
+            "mastering": "80Hz HPF + compressor + loudnorm I=-14 TP=-1.5 LRA=11 · -1.2 dBTP limiter · 48kHz Stereo 192kbps MP3",
             "inter_turn_pause_seconds": actual_pause,
             "voices": {
                 "male_host": voice_map["male_host"],
