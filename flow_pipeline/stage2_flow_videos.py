@@ -142,11 +142,19 @@ def import_android_clips(
 
 
 def _create_fallback_clip(out_path: Path, text: str, duration: int = 5) -> None:
-    """Create a valid fallback MP4 clip via FFmpeg if Veo API is unavailable."""
-    safe_text = text[:60].replace(":", " ").replace("'", "")
+    """Create an animated fallback MP4 clip via FFmpeg (zoom/pan + fade) if Veo API is unavailable."""
+    safe_text = text[:55].replace(":", " ").replace("'", "")
+    frames = duration * 30
     cmd = [
-        "ffmpeg", "-y", "-f", "lavfi", "-i", f"color=c=0x111827:s=1280x720:d={duration}",
-        "-vf", f"drawtext=text='{safe_text}':fontcolor=white:fontsize=28:x=(w-text_w)/2:y=(h-text_h)/2",
+        "ffmpeg", "-y", "-f", "lavfi",
+        "-i", f"color=c=0x0f172a:s=1280x720:d={duration}",
+        "-vf", (
+            f"drawbox=x='iw/2+200*sin(2*PI*t/{duration})':y='ih/2+100*cos(2*PI*t/{duration})':"
+            f"w=180:h=180:color=0x38bdf8@0.35:t=fill,"
+            f"zoompan=z='min(zoom+0.002,1.25)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1280x720:fps=30,"
+            f"drawtext=text='{safe_text}':fontcolor=white:fontsize=30:x=(w-text_w)/2:y=(h-text_h)/2,"
+            f"fade=t=in:st=0:d=0.5,fade=t=out:st={max(0, duration - 0.5)}:d=0.5"
+        ),
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30", str(out_path),
     ]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
