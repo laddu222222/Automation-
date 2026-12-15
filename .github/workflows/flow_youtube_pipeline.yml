@@ -9,9 +9,17 @@ on:
         description: 'Optional custom video topic'
         required: false
         default: ''
+      flow_mode:
+        description: 'Flow mode: api or android_import'
+        required: false
+        default: 'api'
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: flow-youtube-pipeline-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   run-flow-youtube-pipeline:
@@ -35,7 +43,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r pipeline/requirements.txt
 
-      - name: Stage 1 - Script & Scene Prompt Generation
+      - name: Stage 1 - Script & Scene Manifest Generation
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -44,34 +52,43 @@ jobs:
           CUSTOM_TOPIC: ${{ github.event.inputs.topic_override }}
         run: python -m flow_pipeline.stage1_script
 
-      - name: Stage 2 - Google Flow Video Generation
+      - name: Stage 2 - Google Flow Video Generation / Android Import
         env:
+          FLOW_MODE: ${{ github.event.inputs.flow_mode || 'api' }}
+          FLOW_IMPORT_DIR: raw_flow_videos/android_import
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
           GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
         run: python -m flow_pipeline.stage2_flow_videos
 
-      - name: Stage 3 - 3-Day Auto-Cleanup & Git Commit/Push
-        run: |
-          python -m flow_pipeline.stage3_cleanup
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if ! git diff --cached --quiet; then
-            git commit -m "Auto-update Google Flow videos and cleanup files > 3 days"
-            git push
-          else
-            echo "No changes to commit."
-          fi
+      - name: Stage 3 - Safe Cleanup (Dry-Run by Default)
+        env:
+          CLEANUP_DRY_RUN: 'true'
+        run: python -m flow_pipeline.stage3_cleanup
 
       - name: Stage 4 - Automated Video Editing (FFmpeg)
         run: python -m flow_pipeline.stage4_edit_video
 
-      - name: Stage 5 - Automatic YouTube Upload
+      - name: Stage 5 - Private YouTube Upload & Privacy Verification
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           YOUTUBE_TOKEN: ${{ secrets.YOUTUBE_TOKEN }}
         run: python -m flow_pipeline.stage5_youtube_upload
+
+      - name: Upload Manifests, Reports & Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flow-pipeline-artifacts
+          path: |
+            output/metadata.json
+            output/script.json
+            output/scene_manifest.json
+            output/import_report.json
+            output/validated_clips.json
+            output/youtube_upload_receipt.json
+          retention-days: 7
+          if-no-files-found: ignore

@@ -4,25 +4,48 @@ import asyncio
 import json
 import subprocess
 from pathlib import Path
-import edge_tts
 
 
 async def _synthesize_voiceover(text: str, out_audio: Path) -> None:
+    import edge_tts
     communicate = edge_tts.Communicate(text, voice="en-US-AndrewNeural")
     await communicate.save(str(out_audio))
 
 
+def resolve_ordered_clips(
+    validated_clips_path: Path = Path("output/validated_clips.json"),
+    manifest_path: Path = Path("output/scene_manifest.json"),
+    run_dir_file: Path = Path("output/current_run_dir.txt"),
+) -> list[Path]:
+    """Resolve clips in manifest scene order."""
+    if validated_clips_path.is_file():
+        paths = [Path(p) for p in json.loads(validated_clips_path.read_text(encoding="utf-8"))]
+        if paths and all(p.is_file() for p in paths):
+            return paths
+
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        scenes = sorted(manifest.get("scenes", []), key=lambda s: s["scene_order"])
+        paths = [Path(s["imported_path"]) for s in scenes if s.get("imported_path")]
+        if paths and len(paths) == len(scenes) and all(p.is_file() for p in paths):
+            return paths
+
+    if run_dir_file.is_file():
+        run_dir = Path(run_dir_file.read_text(encoding="utf-8").strip())
+        clips = sorted(run_dir.glob("scene_*.mp4"))
+        if clips:
+            return clips
+
+    raise RuntimeError("No validated clips found in manifest order or current_run_dir.")
+
+
 def edit_and_render_video(
     script_path: Path = Path("output/script.json"),
-    run_dir_file: Path = Path("output/current_run_dir.txt"),
     output_video: Path = Path("output/final_edited_video.mp4"),
 ) -> Path:
-    """Concatenate scene clips, sync voiceover, and render YouTube-ready MP4."""
+    """Concatenate ordered scene clips, sync voiceover, and render YouTube-ready MP4."""
     script_data = json.loads(script_path.read_text(encoding="utf-8"))
-    run_dir = Path(run_dir_file.read_text(encoding="utf-8").strip())
-    clips = sorted(run_dir.glob("scene_*.mp4"))
-    if not clips:
-        raise RuntimeError(f"No scene_*.mp4 clips found in {run_dir}")
+    clips = resolve_ordered_clips()
 
     voiceover_path = Path("output/voiceover.mp3")
     asyncio.run(_synthesize_voiceover(script_data["narration"], voiceover_path))
