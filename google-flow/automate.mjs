@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
 
-const WS_URL = 'ws://127.0.0.1:9222/49ab921e74907700e8f8b7818fe5a04e/devtools/browser';
+const WS_URL = 'ws://127.0.0.1:9222/1a672c93745acebd85e9aee31e865a2d/devtools/browser';
 const FLOW_URL = 'https://flow.google.com/';
 const MANIFEST_PATH = path.resolve('../output/scene_manifest.json');
 
@@ -33,7 +33,9 @@ async function main() {
   const browser = await puppeteer.connect({ browserWSEndpoint: WS_URL });
 
   const pages = await browser.pages();
-  let page = pages.find((p) => p.url().includes('flow.google.com'));
+  let page =
+    pages.find((p) => p.url().includes('flow.google.com/project/')) ||
+    pages.find((p) => p.url().includes('flow.google.com'));
 
   if (!page) {
     console.log('Opening flow.google.com...');
