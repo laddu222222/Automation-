@@ -1,14 +1,34 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import puppeteer from 'puppeteer-core';
 
 const WS_URL = 'ws://127.0.0.1:9222/49ab921e74907700e8f8b7818fe5a04e/devtools/browser';
 const FLOW_URL = 'https://flow.google.com/';
+const MANIFEST_PATH = path.resolve('../output/scene_manifest.json');
 
-// Add your prompts here
-const PROMPTS = [
-  'A funny 5-second video of a clumsy golden retriever wearing sunglasses trying to catch a floating soap bubble and slipping comically on a grassy lawn, bright sunny day',
-];
+function loadScenesFromManifest() {
+  if (fs.existsSync(MANIFEST_PATH)) {
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf-8'));
+    const scenes = (manifest.scenes || []).sort((a, b) => a.scene_order - b.scene_order);
+    if (scenes.length > 0) {
+      console.log(`Loaded ${scenes.length} scene(s) from ${MANIFEST_PATH}`);
+      return scenes;
+    }
+  }
+  console.log('No scene_manifest.json found; using default sample prompt.');
+  return [
+    {
+      scene_id: 'scene_001',
+      expected_filename: 'scene_001.mp4',
+      visual_prompt:
+        'A cinematic dark psychology scene, moody lighting, slow dolly-in on a silhouette standing in rain',
+    },
+  ];
+}
 
 async function main() {
+  const scenes = loadScenesFromManifest();
+
   console.log('Connecting to AntiGem browser...');
   const browser = await puppeteer.connect({ browserWSEndpoint: WS_URL });
 
@@ -25,11 +45,13 @@ async function main() {
   }
 
   console.log('Current URL:', page.url());
-  console.log('Ready! Make sure you are signed in and on the project/prompt screen.');
+  console.log('Ready! Make sure you are signed in and inside a Flow project.');
 
-  for (let i = 0; i < PROMPTS.length; i++) {
-    const prompt = PROMPTS[i];
-    console.log(`\n[${i + 1}/${PROMPTS.length}] Queuing prompt: "${prompt}"`);
+  for (let i = 0; i < scenes.length; i++) {
+    const scene = scenes[i];
+    const prompt = scene.visual_prompt;
+    console.log(`\n[${i + 1}/${scenes.length}] (${scene.scene_id} -> ${scene.expected_filename})`);
+    console.log(`Prompt: "${prompt}"`);
 
     const inputSelector = 'textarea, [contenteditable="true"]';
     await page.waitForSelector(inputSelector, { visible: true, timeout: 15000 });
@@ -40,17 +62,18 @@ async function main() {
     await page.waitForSelector(submitSelector, { visible: true, timeout: 10000 });
     await page.evaluate(() => {
       const buttons = Array.from(document.querySelectorAll('button'));
-      const btn = buttons.find((b) =>
-        /generate|create|submit/i.test(b.textContent || '') || b.type === 'submit'
+      const btn = buttons.find(
+        (b) => /generate|create|submit/i.test(b.textContent || '') || b.type === 'submit'
       );
       if (btn) btn.click();
     });
 
-    console.log('Submitted! Waiting 5s before next prompt...');
+    console.log('Submitted! Waiting 5s before next scene...');
     await new Promise((r) => setTimeout(r, 5000));
   }
 
-  console.log('\nAll prompts queued. Disconnecting script (browser stays open).');
+  console.log('\nAll scene prompts queued on flow.google.com.');
+  console.log('Download the generated clips as scene_001.mp4, scene_002.mp4, ... into raw_flow_videos/android_import/');
   await browser.disconnect();
 }
 
