@@ -5,6 +5,7 @@ import puppeteer from 'puppeteer-core';
 const WS_URL = 'ws://127.0.0.1:9222/1a672c93745acebd85e9aee31e865a2d/devtools/browser';
 const FLOW_URL = 'https://flow.google.com/';
 const MANIFEST_PATH = path.resolve('../output/scene_manifest.json');
+const IMPORT_DIR = path.resolve('../raw_flow_videos/android_import');
 
 function loadScenesFromManifest() {
   if (fs.existsSync(MANIFEST_PATH)) {
@@ -26,8 +27,37 @@ function loadScenesFromManifest() {
   ];
 }
 
+async function getVideoUrls(page) {
+  return page.evaluate(() =>
+    Array.from(document.querySelectorAll('video'))
+      .map((v) => v.src || v.currentSrc)
+      .filter((u) => u && u.startsWith('http'))
+  );
+}
+
+async function downloadFile(url, destPath) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Download failed (${res.status}): ${url}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  fs.writeFileSync(destPath, buf);
+  console.log(`Saved ${destPath} (${(buf.length / (1024 * 1024)).toFixed(2)} MB)`);
+}
+
+async function waitForNewVideo(page, knownUrls, timeoutMs = 180000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const current = await getVideoUrls(page);
+    const fresh = current.find((u) => !knownUrls.has(u));
+    if (fresh) return fresh;
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+  return null;
+}
+
 async function main() {
   const scenes = loadScenesFromManifest();
+  fs.mkdirSync(IMPORT_DIR, { recursive: true });
 
   console.log('Connecting to AntiGem browser...');
   const browser = await puppeteer.connect({ browserWSEndpoint: WS_URL });
@@ -47,12 +77,14 @@ async function main() {
   }
 
   console.log('Current URL:', page.url());
-  console.log('Ready! Make sure you are signed in and inside a Flow project.');
+  const knownUrls = new Set(await getVideoUrls(page));
 
   for (let i = 0; i < scenes.length; i++) {
     const scene = scenes[i];
     const prompt = scene.visual_prompt;
-    console.log(`\n[${i + 1}/${scenes.length}] (${scene.scene_id} -> ${scene.expected_filename})`);
+    const outPath = path.join(IMPORT_DIR, scene.expected_filename || `scene_${String(i + 1).padStart(3, '0')}.mp4`);
+
+    console.log(`\n[${i + 1}/${scenes.length}] (${scene.scene_id} -> ${path.basename(outPath)})`);
     console.log(`Prompt: "${prompt}"`);
 
     const inputSelector = 'textarea, [contenteditable="true"]';
@@ -60,8 +92,6 @@ async function main() {
     await page.click(inputSelector);
     await page.type(inputSelector, prompt);
 
-    const submitSelector = 'button[type="submit"], button';
-    await page.waitForSelector(submitSelector, { visible: true, timeout: 10000 });
     await page.evaluate(() => {
       const buttons = Array.from(document.querySelectorAll('button'));
       const btn = buttons.find(
@@ -70,12 +100,17 @@ async function main() {
       if (btn) btn.click();
     });
 
-    console.log('Submitted! Waiting 5s before next scene...');
-    await new Promise((r) => setTimeout(r, 5000));
+    console.log('Submitted! Waiting for video generation (up to 180s)...');
+    const newVideoUrl = await waitForNewVideo(page, knownUrls, 180000);
+    if (newVideoUrl) {
+      knownUrls.add(newVideoUrl);
+      await downloadFile(newVideoUrl, outPath);
+    } else {
+      console.warn(`Timed out waiting for ${path.basename(outPath)}.`);
+    }
   }
 
-  console.log('\nAll scene prompts queued on flow.google.com.');
-  console.log('Download the generated clips as scene_001.mp4, scene_002.mp4, ... into raw_flow_videos/android_import/');
+  console.log(`\nDone! Clips saved in ${IMPORT_DIR}`);
   await browser.disconnect();
 }
 
