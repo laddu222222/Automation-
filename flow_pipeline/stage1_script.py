@@ -10,7 +10,12 @@ from google.genai import types
 def generate_script_and_prompts(topic: str = "", output_dir: Path = Path("output")) -> dict:
     """Generate narration script, Google Flow scene prompts, and YouTube metadata."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
+    api_key = (
+        os.environ.get("GOOGLE_API_KEY")
+        or os.environ.get("GEMINI_API_KEY")
+        or os.environ.get("GEMINI_API_KEY_2")
+        or os.environ.get("GEMINI_API_KEY_3")
+    )
     if not api_key:
         raise RuntimeError("Missing GOOGLE_API_KEY or GEMINI_API_KEY environment variable.")
 
