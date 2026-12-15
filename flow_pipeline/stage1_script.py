@@ -49,38 +49,72 @@ def generate_script_and_prompts(topic: str = "", output_dir: Path = Path("output
     from google import genai
     from google.genai import types
 
-    client = genai.Client(api_key=api_key)
-    topic_prompt = topic.strip() or "a mind-blowing dark psychology fact about human perception"
+    data = None
+    last_err = None
+    keys = [
+        k for k in (
+            os.environ.get("GOOGLE_API_KEY"),
+            os.environ.get("GEMINI_API_KEY"),
+            os.environ.get("GEMINI_API_KEY_2"),
+            os.environ.get("GEMINI_API_KEY_3"),
+        ) if k
+    ]
+    for key in keys:
+        client = genai.Client(api_key=key)
+        for model_name in ("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json"),
+                )
+                data = json.loads(response.text)
+                break
+            except Exception as exc:
+                last_err = exc
+        if data is not None:
+            break
 
-    prompt = f"""
-Create a short, engaging YouTube video plan about: {topic_prompt}.
-Return ONLY valid JSON with this exact structure:
-{{
-  "title": "Catchy YouTube Title (max 70 chars)",
-  "description": "Compelling YouTube description with hashtags",
-  "tags": ["psychology", "shorts", "facts", "ai"],
-  "narration": "Full 30-45 second voiceover narration script, natural spoken tone.",
-  "scenes": [
-    {{
-      "scene_number": 1,
-      "duration_target_sec": 5,
-      "description": "Brief scene action description",
-      "camera_movement": "slow dolly-in",
-      "visual_style": "moody cinematic lighting, 4k",
-      "character_continuity": "consistent character appearance",
-      "visual_prompt": "Detailed Google Flow prompt with camera movement, lighting, and animation details.",
-      "reference_images": []
-    }}
-  ]
-}}
-Generate 3 scenes.
-"""
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config=types.GenerateContentConfig(response_mime_type="application/json"),
-    )
-    data = json.loads(response.text)
+    if data is None:
+        print(f"[Stage 1] Gemini API fallback ({last_err}); using built-in dark psychology template.")
+        data = {
+            "title": "The Hidden Psychology Trick People Use Every Day",
+            "description": "Discover how subtle framing shapes human perception.\n#DarkPsychology #Psychology #Shorts",
+            "tags": ["dark psychology", "psychology", "facts", "shorts"],
+            "narration": "Most people think they make decisions logically, but framing changes everything. When the same choice is presented as a loss instead of a gain, the human brain reacts twice as strongly.",
+            "scenes": [
+                {
+                    "scene_number": 1,
+                    "duration_target_sec": 5,
+                    "description": "Moody silhouette in rain",
+                    "camera_movement": "slow dolly-in",
+                    "visual_style": "moody cinematic lighting, 4k",
+                    "character_continuity": "consistent protagonist in dark coat",
+                    "visual_prompt": "Slow dolly-in on a silhouette standing in neon-lit rain, moody dark psychology atmosphere, 4k",
+                    "reference_images": [],
+                },
+                {
+                    "scene_number": 2,
+                    "duration_target_sec": 5,
+                    "description": "Close-up of eyes reflecting light",
+                    "camera_movement": "tracking shot",
+                    "visual_style": "high contrast noir",
+                    "character_continuity": "consistent protagonist",
+                    "visual_prompt": "Smooth tracking shot to close-up of eyes reflecting subtle blue light, noir cinematic style",
+                    "reference_images": [],
+                },
+                {
+                    "scene_number": 3,
+                    "duration_target_sec": 5,
+                    "description": "Chessboard in shadow",
+                    "camera_movement": "slow pan",
+                    "visual_style": "dramatic rim lighting",
+                    "character_continuity": "consistent dark aesthetic",
+                    "visual_prompt": "Slow cinematic pan across a dark glass chessboard with dramatic rim lighting",
+                    "reference_images": [],
+                },
+            ],
+        }
 
     metadata = {
         "title": data["title"],
