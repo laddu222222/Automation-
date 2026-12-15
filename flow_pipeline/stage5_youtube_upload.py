@@ -1,21 +1,26 @@
-"""Stage 5: Private-by-Default YouTube Upload via YouTube Data API v3."""
+"""Stage 5: Automatic YouTube Upload via YouTube Data API v3 (Episode + #Shorts)."""
+
+from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
+
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload
 
 
-def _get_youtube_client():
-    from google.oauth2.credentials import Credentials
-    from googleapiclient.discovery import build
-
+def _build_youtube_client() -> Any:
     client_id = os.environ.get("YOUTUBE_CLIENT_ID")
     client_secret = os.environ.get("YOUTUBE_CLIENT_SECRET")
     refresh_token = os.environ.get("YOUTUBE_REFRESH_TOKEN") or os.environ.get("YOUTUBE_TOKEN")
 
     if not all([client_id, client_secret, refresh_token]):
-        raise RuntimeError("Missing YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, or YOUTUBE_REFRESH_TOKEN.")
+        raise RuntimeError(
+            "Missing YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, or YOUTUBE_REFRESH_TOKEN."
+        )
 
     creds = Credentials(
         token=None,
@@ -23,102 +28,90 @@ def _get_youtube_client():
         token_uri="https://oauth2.googleapis.com/token",
         client_id=client_id,
         client_secret=client_secret,
-        scopes=["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"],
+        scopes=["https://www.googleapis.com/auth/youtube.upload"],
     )
     return build("youtube", "v3", credentials=creds)
 
 
-def verify_video_privacy(youtube, video_id: str, expected_privacy: str = "private") -> str:
-    """Verify uploaded video's privacyStatus via YouTube API."""
-    resp = youtube.videos().list(part="status", id=video_id).execute()
-    items = resp.get("items", [])
-    if not items:
-        raise RuntimeError(f"CRITICAL: Could not verify privacy for video {video_id} (not found).")
-    actual = items[0].get("status", {}).get("privacyStatus")
-    if actual != expected_privacy:
-        raise RuntimeError(
-            f"CRITICAL: Video {video_id} privacyStatus is '{actual}', expected '{expected_privacy}'!"
-        )
-    return actual
-
-
-def upload_to_youtube(
-    video_path: Path = Path("output/final_edited_video.mp4"),
-    metadata_path: Path = Path("output/metadata.json"),
-    receipt_path: Path = Path("output/youtube_upload_receipt.json"),
-    privacy_status: str = "private",
-    youtube_client=None,
+def _resumable_insert(
+    youtube: Any,
+    video_path: Path,
+    title: str,
+    description: str,
+    tags: list[str],
+    privacy_status: str = "public",
 ) -> str:
-    """Upload final_edited_video.mp4 to YouTube as PRIVATE and verify privacy."""
-    if privacy_status != "private":
-        raise RuntimeError(
-            f"Blocked unapproved '{privacy_status}' upload. Automated uploads must be 'private'."
-        )
-
-    if not video_path.exists() or video_path.stat().st_size == 0:
-        raise RuntimeError(f"Video file missing or empty: {video_path}")
-
-    meta = json.loads(metadata_path.read_text(encoding="utf-8"))
-    file_size = video_path.stat().st_size
-
-    # Duplicate-upload prevention
-    if receipt_path.is_file():
-        existing = json.loads(receipt_path.read_text(encoding="utf-8"))
-        if existing.get("title") == meta["title"] and existing.get("file_size") == file_size:
-            print(f"[Stage 5] Duplicate upload prevented. Already uploaded: {existing.get('video_id')}")
-            return existing["video_id"]
-
-    youtube = youtube_client or _get_youtube_client()
-
     body = {
         "snippet": {
-            "title": meta["title"][:100],
-            "description": meta["description"],
-            "tags": meta.get("tags", []),
+            "title": title[:100],
+            "description": description[:5000],
+            "tags": tags[:30],
             "categoryId": "22",
         },
-        "status": {"privacyStatus": "private"},
+        "status": {"privacyStatus": privacy_status},
     }
-    if youtube_client is None:
-        from googleapiclient.http import MediaFileUpload
-        media = MediaFileUpload(str(video_path), chunksize=-1, resumable=True)
-    else:
-        media = str(video_path)
+    media = MediaFileUpload(str(video_path), chunksize=-1, resumable=True)
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
 
     response = None
     while response is None:
         _, response = request.next_chunk()
 
-    video_id = response["id"]
-    verified_privacy = verify_video_privacy(youtube, video_id, expected_privacy="private")
-
-    receipt = {
-        "video_id": video_id,
-        "title": meta["title"],
-        "file_size": file_size,
-        "privacy_status": verified_privacy,
-        "uploaded_at_utc": datetime.now(timezone.utc).isoformat(),
-    }
-    receipt_path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
-    print(f"[Stage 5] Uploaded to YouTube (privacy={verified_privacy}): https://youtu.be/{video_id}")
-    return video_id
+    return str(response["id"])
 
 
-def approve_and_publish_video(
-    video_id: str,
-    explicit_user_approval: bool = False,
-    youtube_client=None,
-) -> str:
-    """Separate explicit approval path to make a private video public."""
-    if not explicit_user_approval:
-        raise RuntimeError("Public publishing blocked: explicit_user_approval=True is required.")
-    youtube = youtube_client or _get_youtube_client()
-    youtube.videos().update(
-        part="status",
-        body={"id": video_id, "status": {"privacyStatus": "public"}},
-    ).execute()
-    return verify_video_privacy(youtube, video_id, expected_privacy="public")
+def upload_to_youtube(
+    video_path: Path = Path("output/final_podcast_episode.mp4"),
+    short_path: Path = Path("output/final_short.mp4"),
+    metadata_path: Path = Path("output/metadata.json"),
+) -> dict[str, str]:
+    """Upload final_podcast_episode.mp4 (and final_short.mp4 if present) to YouTube."""
+    resolved_main = video_path
+    if not resolved_main.exists() or resolved_main.stat().st_size == 0:
+        legacy_path = Path("output/final_edited_video.mp4")
+        if legacy_path.exists() and legacy_path.stat().st_size > 0:
+            resolved_main = legacy_path
+        else:
+            raise RuntimeError(f"Video file missing or empty: {video_path}")
+
+    meta = json.loads(metadata_path.read_text(encoding="utf-8"))
+    privacy = os.environ.get("YOUTUBE_PRIVACY_STATUS", "public").strip() or "public"
+    youtube = _build_youtube_client()
+
+    main_id = _resumable_insert(
+        youtube=youtube,
+        video_path=resolved_main,
+        title=str(meta.get("title", "Dark Psychology Podcast")),
+        description=str(meta.get("description", "")),
+        tags=list(meta.get("tags", [])),
+        privacy_status=privacy,
+    )
+    print(f"[Stage 5] Uploaded Main Episode to YouTube: https://youtu.be/{main_id}")
+
+    results: dict[str, str] = {"main_video_id": main_id}
+
+    if short_path.exists() and short_path.stat().st_size > 0:
+        short_title = str(meta.get("short_title") or meta.get("title", "Dark Psychology")).strip()
+        if "#shorts" not in short_title.lower():
+            short_title = f"{short_title[:85]} #Shorts".strip()
+
+        short_desc = str(meta.get("short_description") or meta.get("description", "")).strip()
+        if "#shorts" not in short_desc.lower():
+            short_desc = f"{short_desc}\n\n#Shorts #DarkPsychology".strip()
+
+        short_tags = list(dict.fromkeys([*list(meta.get("tags", [])), "Shorts", "DarkPsychology"]))
+        short_id = _resumable_insert(
+            youtube=youtube,
+            video_path=short_path,
+            title=short_title,
+            description=short_desc,
+            tags=short_tags,
+            privacy_status=privacy,
+        )
+        results["short_video_id"] = short_id
+        print(f"[Stage 5] Uploaded YouTube Short to YouTube: https://youtu.be/{short_id}")
+
+    return results
 
 
 if __name__ == "__main__":

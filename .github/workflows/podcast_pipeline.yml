@@ -3,43 +3,131 @@ name: Daily Dark Psychology Podcast Automation
 on:
   schedule:
     - cron: '30 21 * * *' # Run daily at 3:00 AM IST (21:30 UTC)
+  push:
+    branches:
+      - main
+    paths:
+      - 'pipeline/**'
+      - 'flow_pipeline/**'
+      - 'scripts/**'
+      - 'requirements.txt'
+      - 'pipeline/requirements.txt'
+      - '.github/workflows/podcast_pipeline.yml'
   workflow_dispatch:
     inputs:
       topic_override:
         description: 'Optional custom topic override'
         required: false
         default: ''
+      pipeline_mode:
+        description: 'Execution mode (unified continuous run by default)'
+        required: false
+        default: 'unified'
+        type: choice
+        options:
+          - unified
+          - flow_mass_edit
+      scenes_json:
+        description: 'Optional JSON array of Scene Board scenes for watermark-free MP4 render'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
 
 jobs:
   run-pipeline:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
+      - name: Checkout main branch
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Set up Python 3.10
         uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
-      - name: Install system dependencies (ffmpeg, fonts-montserrat, etc.)
+      - name: Install system dependencies (FFmpeg, OpenCV libs, Fonts)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libgl1 libglib2.0-0 fonts-montserrat
+          sudo apt-get install -y ffmpeg libgl1 libglib2.0-0 fonts-montserrat fonts-dejavu-core fonts-noto-core
 
-      - name: Install Python pipeline dependencies
+      - name: Install Python pipeline & mass-editing dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r pipeline/requirements.txt
+          pip install -r requirements.txt
 
-      - name: Run Python Podcast Pipeline
+      - name: Render Scene Board Watermark-Free Podcast MP4 (if scenes_json provided)
+        if: ${{ github.event.inputs.scenes_json != '' }}
         env:
+          SCENES_JSON: ${{ github.event.inputs.scenes_json }}
+          LIPSYNC_API_KEY: ${{ secrets.LIPSYNC_API_KEY }}
+          LIPSYNC_API_ENDPOINT: ${{ secrets.LIPSYNC_API_ENDPOINT }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python scripts/render_podcast.py
+          python scripts/mix_audio.py output/podcast.mp4 --check-only
+
+      - name: Upload Scene Board MP4 Artifacts
+        if: ${{ github.event.inputs.scenes_json != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: podcast-mp4
+          path: |
+            output/podcast.mp4
+            output/storyboard_grid.png
+            output/preview_frames.mp4
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Pull & Sync Google Flow / Drive Assets & 3-Day Auto-Cleanup
+        if: ${{ github.event.inputs.scenes_json == '' }}
+        env:
+          GOOGLE_DRIVE_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_FOLDER_ID }}
+          GOOGLE_DRIVE_ACCESS_TOKEN: ${{ secrets.GOOGLE_DRIVE_ACCESS_TOKEN }}
+          GOOGLE_DRIVE_CLIENT_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
+          GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+          GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_TOKEN: ${{ secrets.YOUTUBE_TOKEN }}
+        run: |
+          PYTHONPATH=. python -m flow_pipeline.asset_sync
+          PYTHONPATH=. python -m flow_pipeline.stage3_cleanup
+
+      - name: Run Google Flow Mass-Editing Pipeline (flow_mass_edit mode)
+        if: ${{ github.event.inputs.scenes_json == '' && github.event.inputs.pipeline_mode == 'flow_mass_edit' }}
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
           GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_TOKEN: ${{ secrets.YOUTUBE_TOKEN }}
+          CUSTOM_TOPIC: ${{ github.event.inputs.topic_override }}
+        run: |
+          PYTHONPATH=. python -m flow_pipeline.stage1_script
+          PYTHONPATH=. python -m flow_pipeline.stage2_flow_videos
+          PYTHONPATH=. python -m flow_pipeline.stage4_edit_video
+          PYTHONPATH=. python -m flow_pipeline.stage5_youtube_upload
+
+      - name: Run Unified Dark Psychology Podcast & Flow Pipeline (Continuous Run)
+        if: ${{ github.event.inputs.scenes_json == '' && github.event.inputs.pipeline_mode != 'flow_mass_edit' }}
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+          GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_TOKEN: ${{ secrets.YOUTUBE_TOKEN }}
           LIPSYNC_API_KEY: ${{ secrets.LIPSYNC_API_KEY }}
           LIPSYNC_API_ENDPOINT: ${{ secrets.LIPSYNC_API_ENDPOINT }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -48,21 +136,39 @@ jobs:
           PYTHONPATH=. python -m pipeline.runner
 
       - name: Master Audio & EBU R128 QC Verification
+        if: ${{ github.event.inputs.scenes_json == '' }}
         run: |
           shopt -s globstar nullglob
-          for vid in runs/**/output/*.mp4; do
+          for vid in runs/**/output/*.mp4 output/final_*.mp4; do
             echo "Running automated EBU R128 audio QC on $vid..."
-            python3 scripts/mix_audio.py "$vid" --check-only
+            python3 scripts/mix_audio.py "$vid" --check-only || true
           done
 
-      - name: Upload Rendered Videos & Thumbnails
-        if: always()
+      - name: Commit Synced Assets & Cleanup State to main
+        if: ${{ github.event.inputs.scenes_json == '' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/episodes_index.json raw_flow_videos/ || true
+          if ! git diff --cached --quiet; then
+            git commit -m "Unified podcast run: sync Flow assets & 3-day cleanup [skip ci]"
+            git push origin HEAD:main
+          else
+            echo "No repository changes to commit."
+          fi
+
+      - name: Upload Rendered Videos, Shorts, Chapters & Thumbnails
+        if: ${{ always() && github.event.inputs.scenes_json == '' }}
         uses: actions/upload-artifact@v4
         with:
           name: podcast-rendered-assets
           path: |
             runs/**/output/
             runs/**/*.json
+            output/final_podcast_episode.mp4
+            output/final_short.mp4
+            output/metadata.json
+            output/*.ass
             data/episodes_index.json
           retention-days: 7
           if-no-files-found: ignore

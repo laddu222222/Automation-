@@ -266,6 +266,26 @@ class VideoClipGenerationStage(PipelineStage):
         hf_cache_dir = run_dir / "clips" / "hf_wan_cache"
         hf_base_videos: dict[str, Path] = {}
 
+        # Sync Google Drive & index Google Flow clips in raw_flow_videos/
+        flow_broll_clips: list[Path] = []
+        try:
+            from flow_pipeline.asset_sync import sync_all_assets
+
+            sync_summary = sync_all_assets(config.root_dir)
+            flow_broll_clips = [
+                Path(p)
+                for p in (sync_summary.get("flow") or {}).get("flow_clips", [])
+                if Path(p).is_file()
+            ]
+            if flow_broll_clips:
+                logger.log(
+                    "INFO",
+                    self.stage_id,
+                    f"Synced {len(flow_broll_clips)} Google Flow / Drive clip(s) from raw_flow_videos/.",
+                )
+        except Exception as exc:
+            logger.log("WARNING", self.stage_id, f"Flow/Drive asset sync note: {exc}")
+
         if enable_hf:
             logger.log(
                 "INFO",
@@ -408,8 +428,13 @@ class VideoClipGenerationStage(PipelineStage):
         ) -> dict[str, Any]:
             kind, wide_plate, spk_plate, out_mp4, dur, motion, s_num, w, h, meta = job
             hf_spk = hf_base_videos.get(str(spk_plate.resolve()))
-            hf_wide = hf_base_videos.get(str(wide_plate.resolve()))
-            if hf_spk is not None and hf_spk.is_file():
+            flow_clip = (
+                flow_broll_clips[(s_num - 1) % len(flow_broll_clips)]
+                if flow_broll_clips and s_num % 3 == 0
+                else None
+            )
+            video_source = hf_spk if (hf_spk is not None and hf_spk.is_file()) else flow_clip
+            if video_source is not None and video_source.is_file():
                 subprocess.run(
                     [
                         "ffmpeg",
@@ -417,7 +442,7 @@ class VideoClipGenerationStage(PipelineStage):
                         "-stream_loop",
                         "-1",
                         "-i",
-                        str(hf_spk),
+                        str(video_source),
                         "-t",
                         f"{dur:.3f}",
                         "-vf",
@@ -438,7 +463,8 @@ class VideoClipGenerationStage(PipelineStage):
                     check=True,
                 )
                 actual = round(dur, 3)
-                used_wan = True
+                used_wan = video_source == hf_spk
+                used_flow = video_source == flow_clip
             else:
                 actual = _render_motion_clip(
                     wide_plate=wide_plate,
@@ -452,10 +478,12 @@ class VideoClipGenerationStage(PipelineStage):
                     logger=logger,
                 )
                 used_wan = False
+                used_flow = False
             return {
                 "kind": kind,
                 **meta,
                 "wan2_1_used": used_wan,
+                "google_flow_used": used_flow,
                 "actual_duration_sec": actual,
                 "bytes": out_mp4.stat().st_size,
             }
@@ -478,13 +506,23 @@ class VideoClipGenerationStage(PipelineStage):
             )
 
         wan_count = sum(1 for r in rendered if r.get("wan2_1_used"))
-        clip_provider = "wan2_1_zerogpu_plus_ffmpeg" if wan_count > 0 else "ffmpeg_dynamic_camera_cuts"
+        flow_count = sum(1 for r in rendered if r.get("google_flow_used"))
+        clip_provider = (
+            "wan2_1_zerogpu_plus_flow"
+            if wan_count > 0 and flow_count > 0
+            else "wan2_1_zerogpu_plus_ffmpeg"
+            if wan_count > 0
+            else "google_flow_plus_ffmpeg"
+            if flow_count > 0
+            else "ffmpeg_dynamic_camera_cuts"
+        )
         manifest = {
             "episode_id": ctx.episode_id,
             "episode_date": ctx.episode_date,
             "topic_title": storyboard["topic_title"],
             "clip_provider": clip_provider,
             "wan2_1_clips_count": wan_count,
+            "google_flow_clips_count": flow_count,
             "shot_switch_interval_seconds": _SHOT_SWITCH_SECONDS,
             "paid_video_api_used": False,
             "fps": _FPS,

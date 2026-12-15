@@ -1,4 +1,4 @@
-"""Run all 5 stages of the automated YouTube video pipeline sequentially."""
+"""Run all 5 stages of the automated Dark Psychology YouTube pipeline sequentially."""
 
 import os
 from flow_pipeline.stage1_script import generate_script_and_prompts

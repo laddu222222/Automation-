@@ -47,6 +47,18 @@ def _chunk_words(text: str, words_per_chunk: int = 4) -> list[str]:
     ]
 
 
+def _format_karaoke_chunk(words_in_chunk: list[str], active_idx: int, prefix: str = "") -> str:
+    parts: list[str] = []
+    for j, w in enumerate(words_in_chunk):
+        escaped = _escape_ass(w)
+        if j == active_idx:
+            parts.append(r"{\c&H0000B0FF&\fscx106\fscy106}" + escaped + r"{\c&H00FFFFFF&\fscx100\fscy100}")
+        else:
+            parts.append(r"{\c&H00FFFFFF&}" + escaped)
+    prefix_tag = (r"{\c&H00FFFFFF&}" + _escape_ass(prefix)) if prefix else ""
+    return prefix_tag + " ".join(parts)
+
+
 def _write_long_form_ass(
     ass_path: Path,
     dialogue_turns: list[dict[str, Any]],
@@ -64,8 +76,8 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Subtitle,Montserrat ExtraBold,52,&H00FFFFFF,&H000B9EF5,&H000A0A0C,&HB40F172A,-1,0,0,0,100,100,0,0,1,4,2,2,110,110,95,1
-Style: Callout,Montserrat ExtraBold,36,&H000B9EF5,&H00FFFFFF,&H000F172A,&HC00F172A,-1,0,0,0,100,100,0,0,1,6,2,7,64,64,60,1
+Style: Subtitle,Montserrat ExtraBold,54,&H00FFFFFF,&H0000B0FF,&H000A0A0C,&HB40F172A,-1,0,0,0,100,100,0,0,1,4,2,2,110,110,115,1
+Style: Callout,Montserrat ExtraBold,36,&H0000B0FF,&H00FFFFFF,&H000F172A,&HC00F172A,-1,0,0,0,100,100,0,0,1,6,2,7,64,64,60,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -94,11 +106,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             for idx, chunk in enumerate(chunks):
                 c_start = max(prev_end_time, start_s + idx * slice_dur)
                 c_end = end_s if idx == len(chunks) - 1 else max(c_start + 0.05, start_s + (idx + 1) * slice_dur)
-                prev_end_time = c_end
-                prefix = f"{speaker_name}: " if idx == 0 else ""
-                events.append(
-                    f"Dialogue: 0,{_ass_time(c_start)},{_ass_time(c_end)},Subtitle,,0,0,0,,{{\\fscx105\\fscy105\\t(0,120,\\fscx100\\fscy100)}}{_escape_ass(prefix + chunk)}"
-                )
+                c_words = chunk.split()
+                word_dur = max(0.05, (c_end - c_start) / max(1, len(c_words)))
+                for w_i in range(len(c_words)):
+                    w_start = max(prev_end_time, c_start + w_i * word_dur)
+                    w_end = c_end if w_i == len(c_words) - 1 else max(w_start + 0.04, c_start + (w_i + 1) * word_dur)
+                    prev_end_time = w_end
+                    prefix = f"{speaker_name}: " if (idx == 0 and w_i == 0) else ""
+                    pop = r"{\fscx108\fscy108\t(0,90,\fscx100\fscy100)}" if w_i == 0 else ""
+                    events.append(
+                        f"Dialogue: 0,{_ass_time(w_start)},{_ass_time(w_end)},Subtitle,,0,0,0,,{pop}{_format_karaoke_chunk(c_words, w_i, prefix)}"
+                    )
 
     ass_path.parent.mkdir(parents=True, exist_ok=True)
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
@@ -123,8 +141,8 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: HookTop,Montserrat ExtraBold,56,&H000B9EF5,&H00FFFFFF,&H000A0A0C,&HC80F172A,-1,0,0,0,100,100,0,0,1,6,2,8,70,70,140,1
-Style: ShortCap,Montserrat ExtraBold,68,&H00FFFFFF,&H000B9EF5,&H00000000,&HB40A0A0C,-1,0,0,0,100,100,1,0,1,5,2,2,72,72,260,1
+Style: HookTop,Montserrat ExtraBold,56,&H0000B0FF,&H00FFFFFF,&H000A0A0C,&HC80F172A,-1,0,0,0,100,100,0,0,1,6,2,8,70,70,140,1
+Style: ShortCap,Montserrat ExtraBold,70,&H00FFFFFF,&H0000B0FF,&H00000000,&HB40A0A0C,-1,0,0,0,100,100,1,0,1,5,2,2,72,72,260,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -156,10 +174,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             for idx, chunk in enumerate(chunks):
                 c_start = max(prev_end_time, start_s + idx * slice_dur)
                 c_end = end_s if idx == len(chunks) - 1 else max(c_start + 0.05, start_s + (idx + 1) * slice_dur)
-                prev_end_time = c_end
-                events.append(
-                    f"Dialogue: 0,{_ass_time(c_start)},{_ass_time(c_end)},ShortCap,,0,0,0,,{{\\fscx110\\fscy110\\t(0,100,\\fscx100\\fscy100)}}{_escape_ass(chunk.upper())}"
-                )
+                c_words = chunk.upper().split()
+                word_dur = max(0.05, (c_end - c_start) / max(1, len(c_words)))
+                for w_i in range(len(c_words)):
+                    w_start = max(prev_end_time, c_start + w_i * word_dur)
+                    w_end = c_end if w_i == len(c_words) - 1 else max(w_start + 0.04, c_start + (w_i + 1) * word_dur)
+                    prev_end_time = w_end
+                    pop = r"{\fscx114\fscy114\t(0,90,\fscx100\fscy100)}" if w_i == 0 else ""
+                    events.append(
+                        f"Dialogue: 0,{_ass_time(w_start)},{_ass_time(w_end)},ShortCap,,0,0,0,,{pop}{_format_karaoke_chunk(c_words, w_i)}"
+                    )
 
     ass_path.parent.mkdir(parents=True, exist_ok=True)
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
@@ -251,6 +275,12 @@ def _stitch_and_render(
         raise PermanentStageError(f"ffmpeg concat failed for {tag}: {p1.stderr[-300:]}")
 
     ass_escaped = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:")
+    vf_chain = (
+        "eq=contrast=1.10:brightness=-0.02:saturation=0.92,"
+        "colorbalance=rs=-0.03:gs=0.01:bs=0.05:rh=0.05:gh=0.01:bh=-0.04,"
+        "vignette=PI/4.5,"
+        f"ass='{ass_escaped}'"
+    )
     p2 = subprocess.run(
         [
             "ffmpeg",
@@ -260,17 +290,19 @@ def _stitch_and_render(
             "-i",
             str(audio_path),
             "-vf",
-            f"ass='{ass_escaped}'",
+            vf_chain,
             "-map",
             "0:v:0",
             "-map",
             "1:a:0",
+            "-r",
+            "30",
             "-c:v",
             "libx264",
             "-preset",
             "veryfast",
             "-crf",
-            "23",
+            "22",
             "-pix_fmt",
             "yuv420p",
             "-af",
@@ -460,6 +492,59 @@ class VideoRenderingStage(PipelineStage):
 
         manifest_path = run_dir / "08_render_manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+        # Mirror watermark-free unified outputs & auto chapter metadata into output/
+        unified_out_dir = config.root_dir / "output"
+        unified_out_dir.mkdir(parents=True, exist_ok=True)
+        if lf_mp4.is_file():
+            shutil.copy2(lf_mp4, unified_out_dir / "final_podcast_episode.mp4")
+        if shorts_rendered:
+            first_short = config.root_dir / str(shorts_rendered[0]["video_file"])
+            if first_short.is_file():
+                shutil.copy2(first_short, unified_out_dir / "final_short.mp4")
+
+        try:
+            from flow_pipeline.mass_editor import inject_youtube_chapters
+
+            chapter_cursor = 0.0
+            chapters_payload: list[dict[str, Any]] = []
+            sb_scene_map = {int(s["turn_index"]): s for s in storyboard["long_form"]["scenes"]}
+            for idx, clip_info in enumerate(lipsync_manifest["long_form"]["clips"]):
+                t_idx = int(clip_info.get("turn_index", idx + 1))
+                sb_item = sb_scene_map.get(t_idx, {})
+                ch_title = str(
+                    sb_item.get("concept_callout")
+                    or sb_item.get("caption_highlight")
+                    or f"Segment {idx + 1}"
+                ).strip()[:60]
+                if idx == 0:
+                    ch_title = "Viral Hook & Intro"
+                chapters_payload.append({"start_sec": chapter_cursor, "title": ch_title})
+                chapter_cursor += float(clip_info.get("actual_duration_sec", 5.0))
+
+            seo = script_data["long_form"]["seo"]
+            meta_file = unified_out_dir / "metadata.json"
+            meta_file.write_text(
+                json.dumps(
+                    {
+                        "title": seo.get("title", script_data["topic_title"]),
+                        "description": seo.get("description", ""),
+                        "tags": seo.get("tags", []),
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            updated_meta = inject_youtube_chapters(meta_file, chapters_payload)
+            if updated_meta.get("description") and updated_meta["description"] != seo.get("description"):
+                seo["description"] = updated_meta["description"]
+                (config.root_dir / str(script_rel)).write_text(
+                    json.dumps(script_data, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+        except Exception as exc:
+            logger.log("WARNING", self.stage_id, f"Chapter injection note: {exc}")
 
         ledger = EpisodeLedger(config.data_dir / "episodes_index.json")
         ledger.upsert_episode(

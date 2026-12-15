@@ -1,1 +1,1 @@
-"""5-Stage Automated YouTube Video Pipeline."""
+"""5-Stage Automated Dark Psychology YouTube Video Pipeline."""

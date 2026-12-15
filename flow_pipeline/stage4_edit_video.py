@@ -1,77 +1,30 @@
-"""Stage 4: Automated Video Editing (FFmpeg + Edge-TTS Voiceover)."""
+"""Stage 4: Cinematic Mass Editing Engine (Whisper Captions, Grading, Waveform, Short)."""
 
-import asyncio
-import json
-import subprocess
 from pathlib import Path
+from typing import Any
 
-
-async def _synthesize_voiceover(text: str, out_audio: Path) -> None:
-    import edge_tts
-    communicate = edge_tts.Communicate(text, voice="en-US-AndrewNeural")
-    await communicate.save(str(out_audio))
-
-
-def resolve_ordered_clips(
-    validated_clips_path: Path = Path("output/validated_clips.json"),
-    manifest_path: Path = Path("output/scene_manifest.json"),
-    run_dir_file: Path = Path("output/current_run_dir.txt"),
-) -> list[Path]:
-    """Resolve clips in manifest scene order."""
-    if validated_clips_path.is_file():
-        paths = [Path(p) for p in json.loads(validated_clips_path.read_text(encoding="utf-8"))]
-        if paths and all(p.is_file() for p in paths):
-            return paths
-
-    if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        scenes = sorted(manifest.get("scenes", []), key=lambda s: s["scene_order"])
-        paths = [Path(s["imported_path"]) for s in scenes if s.get("imported_path")]
-        if paths and len(paths) == len(scenes) and all(p.is_file() for p in paths):
-            return paths
-
-    if run_dir_file.is_file():
-        run_dir = Path(run_dir_file.read_text(encoding="utf-8").strip())
-        clips = sorted(run_dir.glob("scene_*.mp4"))
-        if clips:
-            return clips
-
-    raise RuntimeError("No validated clips found in manifest order or current_run_dir.")
+from flow_pipeline.mass_editor import run_mass_editing_pipeline
 
 
 def edit_and_render_video(
     script_path: Path = Path("output/script.json"),
-    output_video: Path = Path("output/final_edited_video.mp4"),
+    metadata_path: Path = Path("output/metadata.json"),
+    run_dir_file: Path = Path("output/current_run_dir.txt"),
+    output_video: Path = Path("output/final_podcast_episode.mp4"),
+    output_short: Path = Path("output/final_short.mp4"),
 ) -> Path:
-    """Concatenate ordered scene clips, sync voiceover, and render YouTube-ready MP4."""
-    script_data = json.loads(script_path.read_text(encoding="utf-8"))
-    clips = resolve_ordered_clips()
-
-    voiceover_path = Path("output/voiceover.mp3")
-    asyncio.run(_synthesize_voiceover(script_data["narration"], voiceover_path))
-
-    concat_list = Path("output/concat.txt")
-    concat_list.write_text(
-        "\n".join(f"file '{c.resolve()}'" for c in clips),
-        encoding="utf-8",
+    """Run mass editing pipeline and return path to final_podcast_episode.mp4."""
+    result: dict[str, Any] = run_mass_editing_pipeline(
+        script_path=script_path,
+        metadata_path=metadata_path,
+        run_dir_file=run_dir_file,
+        output_video=output_video,
+        output_short=output_short,
     )
-
-    cmd = [
-        "ffmpeg", "-y",
-        "-f", "concat", "-safe", "0", "-i", str(concat_list),
-        "-i", str(voiceover_path),
-        "-c:v", "libx264", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-shortest",
-        "-movflags", "+faststart",
-        str(output_video),
-    ]
-    subprocess.run(cmd, check=True)
-
-    if not output_video.exists() or output_video.stat().st_size == 0:
-        raise RuntimeError("Final edited video is missing or empty.")
-
-    print(f"[Stage 4] Rendered {output_video} ({output_video.stat().st_size} bytes)")
-    return output_video
+    rendered = Path(result["output_video"])
+    if not rendered.exists() or rendered.stat().st_size == 0:
+        raise RuntimeError("Final mass-edited episode is missing or empty.")
+    return rendered
 
 
 if __name__ == "__main__":
