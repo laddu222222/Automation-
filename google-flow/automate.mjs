@@ -44,7 +44,7 @@ async function downloadFile(url, destPath) {
   console.log(`Saved ${destPath} (${(buf.length / (1024 * 1024)).toFixed(2)} MB)`);
 }
 
-async function waitForNewVideo(page, knownUrls, timeoutMs = 180000) {
+async function waitForNewVideo(page, knownUrls, timeoutMs = 600000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const current = await getVideoUrls(page);
@@ -100,8 +100,8 @@ async function main() {
       if (btn) btn.click();
     });
 
-    console.log('Submitted! Waiting for video generation (up to 180s)...');
-    const newVideoUrl = await waitForNewVideo(page, knownUrls, 180000);
+    console.log('Submitted! Waiting for video generation (up to 600s)...');
+    const newVideoUrl = await waitForNewVideo(page, knownUrls, 600000);
     if (newVideoUrl) {
       knownUrls.add(newVideoUrl);
       await downloadFile(newVideoUrl, outPath);
