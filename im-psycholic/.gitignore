@@ -1,0 +1,20 @@
+# secrets & local state
+backend/.env
+backend/data/
+data/
+*.pid
+
+# node
+frontend/node_modules/
+frontend/dist/
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# media (generated at runtime)
+storage/
+*.mp4
+*.mp3
+*.srt
