@@ -14,10 +14,38 @@ import asyncio
 import json
 from pathlib import Path
 
-from .config import CHANNEL_IDENTITY, settings
+from .config import CHANNEL_IDENTITY, PROJECT_ROOT, settings
 from .logging_setup import log
 from .media import ffmpeg as ff
-from .providers import elevenlabs, gemini, video_kling, video_local, youtube
+from .providers import elevenlabs, fal_media, gemini, video_kling, video_local, youtube
+
+
+def _select_bgm(title: str, angle: str) -> str | None:
+    """Pick a BGM track from `sound efx/` matching the script's mood/purpose."""
+    bgm_dir = PROJECT_ROOT / "sound efx"
+    if not bgm_dir.exists():
+        return None
+    tracks = sorted(bgm_dir.rglob("*.mp3"))
+    if not tracks:
+        return None
+    text = f"{title} {angle}".lower()
+    mood_keywords = {
+        "dark": ["dark", "shadow", "sinister", "tension", "cursed", "killer", "schizo", "mysterious"],
+        "sad": ["sad", "pain", "lonely", "heart", "nowhere", "deep"],
+        "motivational": ["motivational", "epic", "heroic", "legend", "surrender", "patience", "standing"],
+        "chill": ["lo-fi", "calm", "cozy", "chilling", "time", "dream"],
+    }
+    wanted: list[str] = []
+    for kws in mood_keywords.values():
+        if any(k in text for k in kws):
+            wanted.extend(kws)
+    if not wanted:
+        wanted = mood_keywords["dark"]
+    for t in tracks:
+        name = t.name.lower()
+        if any(w in name for w in wanted):
+            return str(t)
+    return str(tracks[0])
 
 
 async def run_7agent_pipeline(out_dir: Path | None = None, upload: bool = True) -> dict:
@@ -74,18 +102,21 @@ async def run_7agent_pipeline(out_dir: Path | None = None, upload: bool = True) 
         await asyncio.sleep(3)
     result["steps"]["3_voiceover"] = {"lines": len(audio_paths), "total_seconds": round(sum(durations), 1)}
 
-    # 4. Video Generation Agent (Kling max 5 clips, FFmpeg zoom/pan on images for remaining)
+    # 4. Video Generation Agent (fal.ai + Kling max 5 clips, FFmpeg zoom/pan on images for remaining)
     scenes_dir = out_dir / "scenes"
     scenes_dir.mkdir(parents=True, exist_ok=True)
     clip_paths: list[str] = []
-    kling_used = 0
+    ai_used = 0
     for idx, sc in enumerate(scenes):
-        if kling_used < 5:
-            cpath = scenes_dir / f"scene_{idx:02d}_kling.mp4"
-            clip = await video_kling.generate_clip(sc["visual"], 5, cpath, stage="7a_kling")
+        if ai_used < 5:
+            fpath = scenes_dir / f"scene_{idx:02d}_fal.mp4"
+            clip = await fal_media.generate_clip(sc["visual"], 5, fpath, stage="7a_fal")
+            if not (clip and Path(clip).exists()):
+                kpath = scenes_dir / f"scene_{idx:02d}_kling.mp4"
+                clip = await video_kling.generate_clip(sc["visual"], 5, kpath, stage="7a_kling")
             if clip and Path(clip).exists():
                 clip_paths.append(str(clip))
-                kling_used += 1
+                ai_used += 1
                 await asyncio.sleep(3)
                 continue
         lpath = scenes_dir / f"scene_{idx:02d}_local.mp4"
@@ -94,22 +125,28 @@ async def run_7agent_pipeline(out_dir: Path | None = None, upload: bool = True) 
             raise RuntimeError(f"Video generation failed for scene {idx}")
         clip_paths.append(str(clip))
         await asyncio.sleep(3)
-    result["steps"]["4_video"] = {"clips": len(clip_paths), "kling_clips": kling_used}
+    result["steps"]["4_video"] = {"clips": len(clip_paths), "ai_clips": ai_used}
 
-    # 5. Video Editor Agent (FFmpeg)
+    # 5. Video Editor Agent (FFmpeg: assemble + purpose-matched BGM + captions)
     master = str(out_dir / "master.mp4")
+    with_bgm = str(out_dir / "master_bgm.mp4")
     srt = str(out_dir / "captions.srt")
     final_mp4 = str(out_dir / "final_7agent.mp4")
     seg_clips = [clip_paths[i % len(clip_paths)] for i in range(len(audio_paths))]
     ff.assemble_segments(seg_clips, audio_paths, master)
+    bgm_path = _select_bgm(title, angle)
+    editor_src = master
+    if bgm_path:
+        ff.overlay_bgm(master, bgm_path, with_bgm, volume=0.12)
+        editor_src = with_bgm
     t = 0.0
     srt_segs = []
     for seg, d in zip(segments, durations):
         srt_segs.append({"start": t, "end": t + d, "text": seg["text"]})
         t += d
     ff.generate_srt(srt_segs, srt)
-    ff.burn_subtitles(master, srt, final_mp4)
-    result["steps"]["5_editor"] = {"final_mp4": final_mp4}
+    ff.burn_subtitles(editor_src, srt, final_mp4)
+    result["steps"]["5_editor"] = {"final_mp4": final_mp4, "bgm": Path(bgm_path).name if bgm_path else None}
     await asyncio.sleep(3)
 
     # 6. SEO & Metadata Agent (Gemini)
