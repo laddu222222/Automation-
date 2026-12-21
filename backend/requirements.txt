@@ -9,3 +9,4 @@ httpx>=0.27
 python-dotenv>=1.0
 pytest>=8.0
 # Pillow is optional (pkg install python-pillow); thumbnail fallback works without it.
+faster-whisper>=1.0.0

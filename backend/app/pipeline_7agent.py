@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .config import CHANNEL_IDENTITY, PROJECT_ROOT, settings
 from .logging_setup import log
-from .media import ffmpeg as ff
+from .media import ffmpeg as ff, mass_editor
 from .providers import elevenlabs, fal_media, gemini, video_kling, video_local, youtube
 
 
@@ -127,25 +127,18 @@ async def run_7agent_pipeline(out_dir: Path | None = None, upload: bool = True) 
         await asyncio.sleep(3)
     result["steps"]["4_video"] = {"clips": len(clip_paths), "ai_clips": ai_used}
 
-    # 5. Video Editor Agent (FFmpeg: assemble + purpose-matched BGM + captions)
-    master = str(out_dir / "master.mp4")
-    with_bgm = str(out_dir / "master_bgm.mp4")
-    srt = str(out_dir / "captions.srt")
+    # 5. Video Editor Agent (10-in-1 Dark Psychology Mass Editing Engine)
     final_mp4 = str(out_dir / "final_7agent.mp4")
-    seg_clips = [clip_paths[i % len(clip_paths)] for i in range(len(audio_paths))]
-    ff.assemble_segments(seg_clips, audio_paths, master)
     bgm_path = _select_bgm(title, angle)
-    editor_src = master
-    if bgm_path:
-        ff.overlay_bgm(master, bgm_path, with_bgm, volume=0.12)
-        editor_src = with_bgm
-    t = 0.0
-    srt_segs = []
-    for seg, d in zip(segments, durations):
-        srt_segs.append({"start": t, "end": t + d, "text": seg["text"]})
-        t += d
-    ff.generate_srt(srt_segs, srt)
-    ff.burn_subtitles(editor_src, srt, final_mp4)
+    mass_editor.render_viral_episode(
+        clip_paths=clip_paths,
+        audio_paths=audio_paths,
+        segments=segments,
+        durations=durations,
+        bgm_path=bgm_path,
+        out_dir=out_dir,
+        final_mp4=final_mp4,
+    )
     result["steps"]["5_editor"] = {"final_mp4": final_mp4, "bgm": Path(bgm_path).name if bgm_path else None}
     await asyncio.sleep(3)
 
