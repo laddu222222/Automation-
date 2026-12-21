@@ -21,8 +21,8 @@ from .providers import elevenlabs, fal_media, gemini, video_kling, video_local, 
 
 
 def _select_bgm(title: str, angle: str) -> str | None:
-    """Pick a BGM track from `sound efx/` matching the script's mood/purpose."""
-    bgm_dir = PROJECT_ROOT / "sound efx"
+    """Pick a BGM track from `background music/` matching the script's mood/purpose."""
+    bgm_dir = PROJECT_ROOT / "background music"
     if not bgm_dir.exists():
         return None
     tracks = sorted(bgm_dir.rglob("*.mp3"))
