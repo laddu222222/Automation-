@@ -1,0 +1,54 @@
+{
+  "repository": {
+    "owner": "laddu222222",
+    "name": "Automation-",
+    "branch": "main",
+    "preserveFiles": ["README.md", "privacy.html"]
+  },
+  "defaults": {
+    "ttsProvider": "edge-tts",
+    "videoRenderer": "wan2_1_zerogpu",
+    "lipSyncProvider": "liveportrait_sadtalker",
+    "youtubeDefaultPrivacy": "private",
+    "requireManualApprovalBeforePublic": true,
+    "animation": {
+      "videoSpaces": ["Wan-AI/Wan2.1", "multimodalart/Wan2-1-fast"],
+      "lipSyncSpaces": ["fffiloni/LivePortrait", "vinthony/SadTalker"],
+      "audioReactiveWaveform": true,
+      "speechEnvelopePulse": true,
+      "kenBurnsMotion": true,
+      "fallbackRenderer": "ffmpeg_audio_reactive_animation"
+    },
+    "audioDesign": {
+      "autoSynthesizeMissingStems": true,
+      "bgmStyle": "dark_psychology_ambient",
+      "sfxSceneTransitions": true
+    },
+    "audioMastering": {
+      "sampleRate": 48000,
+      "targetIntegratedLufs": -14.0,
+      "truePeakLimitDb": -1.0,
+      "lraTarget": 11.0,
+      "voHighpassHz": 80,
+      "sfxHighpassHz": 60,
+      "sfxTargetPeakDbFs": -9.0,
+      "bgmBaseLevelDb": -24.0,
+      "bgmOutroSwellDb": -14.0,
+      "sidechainDucking": true
+    }
+  },
+  "characters": {
+    "maleHost": {
+      "slot": "male_host",
+      "description": "Curly dark hair, amber glasses, navy blazer, orange headphones"
+    },
+    "femaleGuest": {
+      "slot": "female_guest",
+      "description": "Curly blonde hair, black glasses, white blouse, black headphones"
+    },
+    "studio": {
+      "slot": "studio",
+      "description": "Consistent podcast studio environment"
+    }
+  }
+}
